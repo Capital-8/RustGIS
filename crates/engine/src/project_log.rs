@@ -212,6 +212,9 @@ fn scrub_log_text(t: &str) -> String {
 
 fn scrub_log_value(v: Value, depth: usize) -> Value {
     match v {
+        // A document or a file's contents is kept as its size only ([`clip`]): left whole here, so
+        // the size given is the one passed, not that of the text scrubbed.
+        Value::String(t) if is_document(&t) || is_base64(&t) => Value::String(t),
         Value::String(t) => Value::String(scrub_log_text(&t)),
         Value::Array(a) if depth < 8 => Value::Array(a.into_iter().map(|x| scrub_log_value(x, depth + 1)).collect()),
         Value::Object(o) if depth < 8 => {
@@ -491,18 +494,19 @@ fn is_base64(t: &str) -> bool {
         && body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_' | b'\n' | b'\r'))
 }
 
+/// Whether `t` is a document given as text (a map, a project, GeoJSON), which [`clip`] keeps as
+/// its size only. A byte-order mark before it is still a document's start.
+fn is_document(t: &str) -> bool {
+    t.trim_start_matches('\u{feff}').trim_start().starts_with(['{', '[', '<']) && t.chars().nth(DOCUMENT_CHARS).is_some()
+}
+
 /// `v` with each text cut to `chars` characters (a key to 200), a text that reads as a document
 /// (JSON or XML past [`DOCUMENT_CHARS`]) or as a file's contents in base64 given as its size, a
 /// response (`answer`) given as its size when `answers`, and each list cut to its first `items`
 /// (and how many there were); nesting past eight levels is left out.
 fn clip(v: &Value, chars: usize, items: usize, depth: usize, answers: bool) -> Value {
     match v {
-        // A byte-order mark before it is still a document's start.
-        Value::String(t)
-            if t.trim_start_matches('\u{feff}').trim_start().starts_with(['{', '[', '<']) && t.chars().nth(DOCUMENT_CHARS).is_some() =>
-        {
-            Value::String(format!("(a document of {} characters)", t.chars().count()))
-        }
+        Value::String(t) if is_document(t) => Value::String(format!("(a document of {} characters)", t.chars().count())),
         Value::String(t) if is_base64(t) => Value::String(format!("(file contents of {} characters, base64)", t.len())),
         Value::String(t) if t.chars().nth(chars).is_some() => Value::String(format!("{}…", t.chars().take(chars).collect::<String>())),
         Value::Array(a) if depth < 8 => {
@@ -674,6 +678,26 @@ impl LogEntry {
         }
         self.inputs.truncate(LOG_LIST_ITEMS);
         self.inputs_omitted = self.inputs_omitted.saturating_add(u64::try_from(omitted).unwrap_or(u64::MAX));
+    }
+
+    /// Its parameters as one line of JSON: none for no parameters.
+    pub fn params_text(&self) -> String {
+        match &self.params {
+            Value::Null => String::new(),
+            Value::Object(m) if m.is_empty() => String::new(),
+            p => p.to_string(),
+        }
+    }
+
+    /// A Script pane line for it: its command and parameters, as History's Copy as Command writes
+    /// one. Undo and redo alone: what the log keeps of them is the step's label, not a parameter.
+    pub fn script_line(&self) -> String {
+        let params = self.params_text();
+        if params.is_empty() || matches!(self.command.as_str(), "edit.undo" | "edit.redo") {
+            self.command.clone()
+        } else {
+            format!("{} {params}", self.command)
+        }
     }
 
     /// When it started, as `2026-10-30 14:05:09` (UTC).
