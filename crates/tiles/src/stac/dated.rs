@@ -324,7 +324,7 @@ pub fn search_blocking(root: &str, filter: &Filter, period: (&str, &str), max_it
 /// [`search_blocking`], suppressing implicit S3 and web-service credentials when `anonymous` is true.
 pub fn search_blocking_with(root: &str, filter: &Filter, period: (&str, &str), max_items: usize, anonymous: bool) -> Result<Found, String> {
     search(root, filter, period, max_items, &|u| {
-        let fetch_u = if anonymous { crate::s3::anonymous(u) } else { u.to_string() };
+        let fetch_u = if anonymous { crate::s3::anonymous_once(u) } else { u.to_string() };
         crate::cache::download_blocking(&fetch_u)
     })
 }

@@ -417,6 +417,12 @@ pub fn anonymous(url: &str) -> String {
     format!("{ANONYMOUS}{url}")
 }
 
+/// `url` read anonymously, wrapped in [`ANONYMOUS`] once: an address already wrapped is kept as
+/// it is.
+pub fn anonymous_once(url: &str) -> String {
+    if split_anonymous(url).1 { url.to_string() } else { anonymous(url) }
+}
+
 /// Splits off [`ANONYMOUS`]: the address, and whether it is read anonymously.
 pub fn split_anonymous(url: &str) -> (&str, bool) {
     match url.strip_prefix(ANONYMOUS) {
@@ -1133,6 +1139,16 @@ pub fn profile(credentials_ini: &str, config_ini: &str, name: &str) -> Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address is wrapped for an anonymous read once, however often it is asked.
+    #[test]
+    fn anonymous_once_wraps_once() {
+        let url = "https://bucket.example/a.tif";
+        let once = anonymous_once(url);
+        assert_eq!(once, anonymous(url));
+        assert_eq!(anonymous_once(&once), once);
+        assert_eq!(split_anonymous(&anonymous_once(&once)), (url, true));
+    }
 
     /// A public `s3://` address from a catalog: read anonymously at AWS's global endpoint, or at
     /// the region its refusal names (Digital Earth Africa's af-south-1); a bucket refusing anonymous

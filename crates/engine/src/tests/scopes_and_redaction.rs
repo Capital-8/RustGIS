@@ -1000,6 +1000,34 @@ fn anonymous_reads_suppress_implicit_s3_and_sign_in_credentials() {
         }
     }
 
+    // 3b2. The rows of a box of a GRIB record (`"bytes"` with `"bbox"`): signed by default, and not
+    // under an anonymous session or with an explicit `"anonymous": true`.
+    {
+        let grib = |anonymous: Option<bool>| {
+            let mut p = json!({"url": format!("{base}/priv-bkt-anon/rec.grib2"), "bytes": [0, 99], "bbox": [0.0, 0.0, 1.0, 1.0]});
+            if let Some(a) = anonymous {
+                p["anonymous"] = json!(a);
+            }
+            p
+        };
+        let _ = s.run("layer.addUrl", &grib(None));
+        let signed = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+        assert!(signed.iter().any(|r| r.contains("AKIA_SYNTH_ANON")), "a GRIB rows read should be signed by default: {signed:?}");
+        crate::service_logins::anonymously(&mut s, true, |s| {
+            let _ = s.run("layer.addUrl", &grib(None));
+        })
+        .unwrap();
+        let _ = s.run("layer.addUrl", &grib(Some(true)));
+        let grib_reqs = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+        assert!(grib_reqs.len() >= 2, "both anonymous GRIB rows reads should issue a request: {grib_reqs:?}");
+        for r in &grib_reqs {
+            assert!(
+                !r.contains("AKIA_SYNTH_ANON") && !r.to_ascii_lowercase().contains("authorization:"),
+                "an anonymous GRIB rows read signed with S3 credentials: {r}"
+            );
+        }
+    }
+
     // 3c. Non-in-place anonymous S3 raster reload must pass rustgis-anonymous: to fetch_whole
     // so s3::prepare never signs with an active S3 connection.
     {

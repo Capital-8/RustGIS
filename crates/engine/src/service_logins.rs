@@ -944,8 +944,8 @@ pub fn open_connection(s: &mut Session, c: &Connection) -> Result<(), String> {
 /// plain URL kept in layers or parameters.
 #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "blocking fetches are desktop only"))]
 pub(crate) fn fetch_url(anonymous: bool, url: &str) -> String {
-    if anonymous && !crate::render::rustgis_tiles::s3::split_anonymous(url).1 {
-        crate::render::rustgis_tiles::s3::anonymous(url)
+    if anonymous {
+        crate::render::rustgis_tiles::s3::anonymous_once(url)
     } else {
         url.to_string()
     }

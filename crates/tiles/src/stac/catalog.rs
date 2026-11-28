@@ -558,7 +558,7 @@ pub fn walk_blocking_with(root: &str, filter: Filter, limit: usize, anonymous: b
         }
         let read = |u: String, public: bool| {
             let ceiling = if public { crate::address::Reach::Public } else { crate::address::Reach::Local };
-            let fetch_u = if anonymous { crate::s3::anonymous(&u) } else { u.clone() };
+            let fetch_u = if anonymous { crate::s3::anonymous_once(&u) } else { u.clone() };
             let r = crate::cache::download_blocking_with_origin_within(
                 &fetch_u,
                 crate::cache::MAX_DOWNLOAD,

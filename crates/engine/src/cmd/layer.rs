@@ -5710,7 +5710,9 @@ fn rows_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>, publi
     let bbox = window_box(s, p, seen)?;
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(String::from);
     let public = public || cache::ceiling_for(url) == Reach::Public;
-    Ok(WindowAsked { url: url.to_string(), bbox, cell: None, name, bands: None, auto_cell: false, rows: Some(RowsAsked { range, public }) })
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let rows = Some(RowsAsked { range, public, anonymous });
+    Ok(WindowAsked { url: url.to_string(), bbox, cell: None, name, bands: None, auto_cell: false, rows })
 }
 
 /// Reads the rows of a box of a GRIB record ([`rows_settled`]): the record's first octets
@@ -5736,11 +5738,12 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
             return Err(named(cog::STOPPED.to_string()));
         }
         let ranged = ranged_address(url, (first, last));
+        let fetch_ranged = crate::service_logins::fetch_url(rows.anonymous, &ranged);
         let len = usize::try_from(last - first + 1).unwrap_or(usize::MAX);
         let bytes = if rows.public {
-            cache::download_public_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+            cache::download_public_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
         } else {
-            cache::download_blocking_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+            cache::download_blocking_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
         };
         // A transfer cut short by Cancel is said as stopped, whatever its own error.
         if bytes.is_err() && stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6519,6 +6522,8 @@ struct RowsAsked {
     range: (u64, u64),
     /// Whether its requests may reach only the internet (a plugin's).
     public: bool,
+    /// Whether its requests go without any saved login or implicit credentials.
+    anonymous: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

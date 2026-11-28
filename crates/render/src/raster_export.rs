@@ -99,7 +99,7 @@ pub fn export_with_anonymous(layer: &RasterLayer, anonymous: bool, min_zoom: u8,
                 let mut image = Pixmap::new(TILE_SIZE, TILE_SIZE).ok_or("couldn't allocate a raster tile")?;
                 let address = layer.path.as_deref().filter(|_| layer.reads_in_place()).map(|a| {
                     if anonymous || layer.anonymous {
-                        std::borrow::Cow::Owned(crate::rustgis_tiles::s3::anonymous(a))
+                        std::borrow::Cow::Owned(crate::rustgis_tiles::s3::anonymous_once(a))
                     } else {
                         std::borrow::Cow::Borrowed(a)
                     }

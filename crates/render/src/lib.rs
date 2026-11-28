@@ -5338,7 +5338,7 @@ fn render_frame(
                 // Read in place: the part in view, at the level the view needs.
                 let address = rl.path.as_deref().filter(|_| rl.reads_in_place()).map(|a| {
                     if layer.anonymous || rl.anonymous {
-                        std::borrow::Cow::Owned(rustgis_tiles::s3::anonymous(a))
+                        std::borrow::Cow::Owned(rustgis_tiles::s3::anonymous_once(a))
                     } else {
                         std::borrow::Cow::Borrowed(a)
                     }
