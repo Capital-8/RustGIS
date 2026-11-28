@@ -56,7 +56,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     switched or the map renamed, is said and nothing is made); without a name the layout is
     `Publication`; the review says when a layout has that name, so the new one is numbered. The
     **elements** are what is drawn around the map: the locator (the default, named as what it will
-    be, a globe, an inset or none), the north arrow (auto, always or none), the legend or not, which
+    be, a globe, an inset, both or none), the north arrow (auto, always or none), the legend or not, which
     can be set always on a box and to list the context layers, the colorbar, the scale bar and the
     frame grid or not (without it the default reference leaves the graticule out; the map's own
     graticule is still drawn when on), whether the map may be veiled for the legend's room, and the
@@ -471,9 +471,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     layer drawn in one symbol, ends in the number of features it stands for, such as
     `Highway (12)`: those the layer's definition query, display filters and time window keep (the
     page's in a map series), wherever the frame looks. A class with none shows `(0)` where every
-    class is listed. Rasters, web layers, size and diagram rows, streamed layers (read in place, a
-    view at a time), and Unique Values by an expression over too many features and classes show no
-    number.
+    class is listed. A layer read in place from a Shapefile, GeoPackage, FlatGeobuf or GeoParquet
+    file on this computer is counted by reading the whole file each time the page is drawn; with
+    the classes limited to what the frame draws, it then lists those of the whole file. Rasters,
+    web layers, size and diagram rows, layers read from a database, over the web or a view at a
+    time from other files, and Unique Values by an expression over too many features and classes
+    show no number.
     A project with such a legend can't be opened by an older RustGIS.
   - **In scripts and files**: scripts set `"fit": "adjustSize"` and `"showLayerNames": false` on
     `layout.addElement` and `layout.update` (a scale bar's `fit` takes its own values); an unknown
