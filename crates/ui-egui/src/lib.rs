@@ -3476,6 +3476,13 @@ impl RustGisApp {
     /// commands without asking ([`Self::run`]).
     pub fn run_by_user(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if saveprompt::asks(self, id) {
+            // The dialog already asks about another replacement: this one isn't queued behind
+            // it, and says so rather than going nowhere.
+            if saveprompt::waiting(self) {
+                let e = tl!("Not opened: answer about the unsaved changes first, then open it again.").to_string();
+                self.session.notify(e.clone(), true);
+                return Err(e);
+            }
             let opening_file = self.ui.opening_file;
             saveprompt::ask(self, saveprompt::Discard::Replace(id.to_string(), params, opening_file));
             return Ok(Value::Null);
@@ -6331,10 +6338,16 @@ impl RustGisApp {
         if let Some(f) = file.filter(|_| !package) {
             p["fileName"] = json!(f);
         }
-        let r = self.run("project.openText", p);
-        if r.is_ok() && !package {
-            self.ui.web_file = Some(format!("{}.rgis", self.session.project.name));
+        // While the dialog asks about another replacement, it isn't opened (the caller says so,
+        // with its address).
+        if saveprompt::waiting(self) && saveprompt::asks(self, "project.openText") {
+            return Err(tl!("Not opened: answer about the unsaved changes first, then open it again.").to_string());
         }
+        // Unsaved changes are asked about first, as for a file opened; a downloaded project file
+        // names the browser file once it has replaced this one (a package doesn't).
+        self.ui.opening_file = !package;
+        let r = self.run_by_user("project.openText", p);
+        self.ui.opening_file = false;
         self.map.invalidate();
         r
     }
@@ -7693,8 +7706,24 @@ impl RustGisApp {
             Some(inbox) => std::mem::take(&mut *inbox.lock().unwrap_or_else(|e| e.into_inner())),
             None => Vec::new(),
         };
+        // While the save prompt asks about replacing this project, the rest aren't opened into
+        // the project about to be replaced: they're said, as held desktop drops are.
+        let mut held = 0usize;
         for (name, bytes) in arrived {
+            if saveprompt::waiting(self) {
+                held += 1;
+                continue;
+            }
             let _ = self.open_picked(&name, &bytes);
+        }
+        if held == 1 {
+            self.session.notify(tl!("Another file wasn't opened: open it again once you've answered about the unsaved changes."), false);
+        } else if held > 1 {
+            let text = crate::i18n::fmt(
+                "{n} other files weren't opened: open them again once you've answered about the unsaved changes.",
+                &[("n", &held.to_string())],
+            );
+            self.session.notify(text, false);
         }
         // A script file for the Script pane's Load…, opened with the context its undo needs; said,
         // not dropped, if something in the inbox started a run meanwhile.
@@ -10795,6 +10824,44 @@ mod peer_output_tests {
             assert_ne!(h.state().session.map().name, "Unsaved Map", "{file}: project should be replaced after Don't Save");
             assert_eq!(h.state().ui.web_file.as_deref(), expected_web_file, "{file}: web_file after deferred replacement");
         }
+    }
+
+    /// While the save prompt asks about replacing the project, a second project file opened is
+    /// refused with a notice, and files arriving in the inbox aren't opened into the project
+    /// about to be replaced: they're counted in a notice.
+    #[test]
+    fn files_opened_while_the_save_prompt_waits_are_said() {
+        let (text, _) = Project::default().saved_text(None).unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.services.open_async = Some(Box::new(|_| {}));
+        app.services.save_project = Some(Box::new(|_, _, _| Ok(())));
+        let inbox = Inbox::default();
+        app.services.inbox = Some(inbox.clone());
+        app.run("map.rename", json!({"name": "Unsaved Map"})).unwrap();
+        let layers = app.session.map().layers.len();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.state_mut().open_bytes("first.rgis", text.as_bytes()).unwrap();
+        assert!(saveprompt::waiting(h.state()));
+        let mark = h.state().session.notice_mark();
+        assert!(h.state_mut().open_bytes("second.rgis", text.as_bytes()).is_err());
+        let points = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}"#;
+        inbox
+            .lock()
+            .unwrap()
+            .extend([("a.geojson".to_string(), points.as_bytes().to_vec()), ("b.geojson".to_string(), points.as_bytes().to_vec())]);
+        h.step();
+        let notices = h.state().session.notices_since(mark);
+        assert!(notices.iter().any(|n| n.error && n.text.contains("answer about the unsaved changes")), "got: {notices:?}");
+        assert!(notices.iter().any(|n| n.text.contains("2 other files weren't opened")), "got: {notices:?}");
+        assert_eq!(h.state().session.map().layers.len(), layers, "nothing is added to the project about to be replaced");
+        assert_eq!(h.state().session.map().name, "Unsaved Map");
     }
 
     /// Only a project file the user opened names the browser file: the same `project.openText`

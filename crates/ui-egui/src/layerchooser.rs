@@ -156,7 +156,7 @@ fn list_layers(path: &str, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) 
 }
 
 /// Adds a file, read on a thread of its own when the desktop app reads it so ([`crate::readjob`]).
-fn add(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
+pub(crate) fn add(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     return crate::readjob::run(app, "layer.addData", p);
     #[cfg(target_arch = "wasm32")]

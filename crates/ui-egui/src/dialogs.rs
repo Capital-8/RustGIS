@@ -1527,10 +1527,7 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 /// Adds a file on disk, read as Add Data reads a file (on a thread of its own when the desktop
 /// app reads it so, [`crate::readjob`]).
 fn add_data_file(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return crate::readjob::run(app, "layer.addData", p);
-    #[cfg(target_arch = "wasm32")]
-    app.run("layer.addData", p)
+    crate::layerchooser::add(app, p)
 }
 
 /// Adds a drawing on disk, read as Add Data reads a file (on a thread of its own when the desktop
