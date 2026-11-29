@@ -271,7 +271,8 @@ impl<B: AsRef<[u8]>> Db<B> {
         let mut spans = Vec::with_capacity(cells);
         for i in 0..cells {
             let at = be16(page, ptrs + 2 * i).ok_or_else(|| bad("cell pointer"))?;
-            let end = at.saturating_add(span(page, at)?);
+            // SQLite gives every cell at least four bytes on its page.
+            let end = at.saturating_add(span(page, at)?.max(4));
             if at < floor || end > self.usable {
                 return Err(bad("a cell outside its page's cell area"));
             }
@@ -877,6 +878,8 @@ mod tests {
         // A cell inside the pointer array, and one past the usable page.
         assert_eq!(rows(&leaf(&[450, 10], &[(450, [2, 1, 2, 0])])), Err(bad("a cell outside its page's cell area")));
         assert_eq!(rows(&leaf(&[508], &[(508, [5, 1, 2, 0])])), Err(bad("a cell outside its page's cell area")));
+        // A 3-byte cell still takes four bytes, so one starting in its fourth overlaps it.
+        assert_eq!(rows(&leaf(&[450, 453], &[(450, [1, 1, 8, 0]), (453, [1, 2, 9, 0])])), Err(bad("overlapping cells")));
         // Distinct cells side by side are read, each once.
         assert_eq!(rows(&leaf(&[450, 454], &[(450, [2, 1, 2, 0]), (454, [2, 2, 2, 0])])), Ok(2));
     }

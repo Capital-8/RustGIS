@@ -393,8 +393,13 @@ fn kriging_on(
             }
 
             let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
-            *pred = crate::rasterops::stored_counting(val, &past);
-            *var = crate::rasterops::stored_counting(var_est, &past);
+            // A cell is counted once, whichever of its two values is past the range.
+            let lost = std::sync::atomic::AtomicUsize::new(0);
+            *pred = crate::rasterops::stored_counting(val, &lost);
+            *var = crate::rasterops::stored_counting(var_est, &lost);
+            if lost.into_inner() > 0 {
+                past.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     })?;
 

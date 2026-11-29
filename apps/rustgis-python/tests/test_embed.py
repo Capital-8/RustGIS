@@ -27,7 +27,7 @@ def test_app_src_rejects_non_http_or_hostless_urls(bad_url):
         _app_src(bad_url, None)
 
 
-def test_widget_js_rejects_non_http_protocol(tmp_path):
+def test_widget_js_refuses_non_http_and_frames_https(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
@@ -37,15 +37,23 @@ def test_widget_js_rejects_non_http_protocol(tmp_path):
 import widget from {mjs.as_uri()!r};
 globalThis.window = {{ location: {{ href: "https://notebook.example/" }}, addEventListener() {{}}, removeEventListener() {{}} }};
 globalThis.document = {{ createElement() {{ return {{ style: {{}} }}; }} }};
-const badModel = {{ get: (k) => (k === "_src" ? "javascript:alert(1)" : ""), on() {{}}, off() {{}} }};
-let threw = false;
+const model = (src) => ({{ get: (k) => (k === "_src" ? src : ""), on() {{}}, off() {{}} }});
+const el = {{ appended: 0, appendChild() {{ this.appended += 1; }} }};
+// The guard refuses a javascript: address with its own message, not some other failure.
+let message = null;
 try {{
-  widget.render({{ model: badModel, el: {{ appendChild() {{}} }} }});
+  widget.render({{ model: model("javascript:alert(1)"), el }});
 }} catch (e) {{
-  threw = true;
+  message = String(e && e.message);
 }}
-if (!threw) {{
-  console.error("expected _widget.js to reject javascript: URL");
+if (!message || !message.includes("Refusing non-HTTP(S) RustGIS app URL")) {{
+  console.error(`expected the scheme guard to refuse javascript:, got ${{message}}`);
+  process.exit(1);
+}}
+// The same harness frames an https: address.
+const cleanup = widget.render({{ model: model("https://web.rustgis.app/?embed"), el }});
+if (el.appended !== 1 || typeof cleanup !== "function") {{
+  console.error("expected an https: address to be framed");
   process.exit(1);
 }}
 """

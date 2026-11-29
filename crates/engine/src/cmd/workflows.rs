@@ -476,8 +476,9 @@ struct Remaps {
     terrain: Vec<(String, rasterops::TerrainEdges)>,
     empty: Vec<(String, f64, f64)>,
     emptied: Option<String>,
-    /// Each raster whose cells came out past the range of 32-bit floats, with how many.
-    past_f32: Vec<(String, usize)>,
+    /// Each raster whose cells came out past the range of 32-bit floats, with how many, and
+    /// whether that count may include a block's margin cells counted again in the next block.
+    past_f32: Vec<(String, usize, bool)>,
 }
 
 impl Remaps {
@@ -486,7 +487,15 @@ impl Remaps {
     fn then(self) -> Then {
         let mut notes: Vec<String> = rasterops::empty_ranges_note(&self.empty).into_iter().collect();
         notes.extend(self.emptied.map(|name| format!("{name}: the remap left no cells with values")));
-        notes.extend(self.past_f32.into_iter().filter_map(|(name, n)| rasterops::past_f32_note(n).map(|note| format!("{name}: {note}"))));
+        notes.extend(self.past_f32.into_iter().filter_map(|(name, n, at_most)| {
+            rasterops::past_f32_note(n).map(|note| {
+                if at_most {
+                    format!("{name}: at most {note}; counts include repeated intermediate tile margins")
+                } else {
+                    format!("{name}: {note}")
+                }
+            })
+        }));
         for (stage, (name, edges)) in self.terrain.into_iter().enumerate() {
             if edges.clamped > 0 || edges.filled > 0 {
                 let limit = if edges.at_most { "at most " } else { "" };
@@ -1632,6 +1641,9 @@ fn apply_function(
     let band = band_of(p, r)?;
     let zf = f(p, "zFactor").unwrap_or(1.0).clamp(0.0001, 100_000.0);
     let function = ps(p, "function").ok_or("function is required")?;
+    // Whether this block's cells include margins the next block makes again: counts are then
+    // at most so many.
+    let at_most = core.is_some_and(|(_, at_most)| at_most);
     let terrain = match function {
         "slope" => Some(match p.get("units") {
             None => rasterops::TerrainFunction::Slope,
@@ -1661,13 +1673,13 @@ fn apply_function(
         "ndvi" => {
             let (nir, red) = (p.get("nir").and_then(Value::as_u64).unwrap_or(4), p.get("red").and_then(Value::as_u64).unwrap_or(3));
             let (cells, past) = rasterops::band_math_reported(r, &format!("(b{nir} - b{red}) / (b{nir} + b{red})"))?;
-            remaps.past_f32.push((r.name.clone(), past));
+            remaps.past_f32.push((r.name.clone(), past, at_most));
             Ok(cells)
         }
         "bandMath" => {
             let (cells, past) =
                 rasterops::band_math_reported(r, ps(p, "expression").ok_or("expression is required (b1, b2… with + - * /)")?)?;
-            remaps.past_f32.push((r.name.clone(), past));
+            remaps.past_f32.push((r.name.clone(), past, at_most));
             Ok(cells)
         }
         "remap" | "threshold" => {
@@ -1691,7 +1703,7 @@ fn apply_function(
             };
             let remap = rasterops::remap(r, band, &ranges, b(p, "keep").unwrap_or(false))?;
             remaps.empty.extend(remap.empty.into_iter().map(|(lo, hi)| (r.name.clone(), lo, hi)));
-            remaps.past_f32.push((r.name.clone(), remap.past_f32));
+            remaps.past_f32.push((r.name.clone(), remap.past_f32, at_most));
             if !rasterops::has_values(&remap.cells, r.width as usize)? {
                 remaps.emptied.get_or_insert_with(|| r.name.clone());
             }
@@ -1855,7 +1867,7 @@ struct BlockRemaps {
     /// Whether every block so far was left with no value, and the raster it was said of.
     emptied: Option<Option<String>>,
     /// Cells past the range of 32-bit floats, by step, added up over the blocks.
-    past_f32: Vec<(String, usize)>,
+    past_f32: Vec<(String, usize, bool)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1871,11 +1883,12 @@ impl BlockRemaps {
                 self.terrain.push((name, edges));
             }
         }
-        for (i, (name, n)) in r.past_f32.into_iter().enumerate() {
-            if let Some((_, total)) = self.past_f32.get_mut(i) {
+        for (i, (name, n, at_most)) in r.past_f32.into_iter().enumerate() {
+            if let Some((_, total, any_at_most)) = self.past_f32.get_mut(i) {
                 *total = total.saturating_add(n);
+                *any_at_most |= at_most;
             } else {
-                self.past_f32.push((name, n));
+                self.past_f32.push((name, n, at_most));
             }
         }
         self.empty = Some(match self.empty.take() {
