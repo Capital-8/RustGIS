@@ -2563,6 +2563,13 @@ fn premultiply(data: &mut [u8]) {
     }
 }
 
+/// Builds a native agent with `config` whose DNS resolver rejects forbidden addresses (such as
+/// link-local and cloud metadata endpoints) while still allowing loopback and local-network hosts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn checked_local_agent(config: ureq::config::Config) -> ureq::Agent {
+    native::checked_agent(config, ureq::unversioned::resolver::DefaultResolver::default(), false)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     //! Worker threads fetching with `ureq`, newest request first, a few at a time per server.
@@ -2577,6 +2584,8 @@ mod native {
 
     use std::collections::HashMap;
     use std::sync::{Condvar, Mutex, OnceLock};
+
+    use rustgis_data::diagnostics::fetch_reason::DOWNGRADE_REDIRECT;
 
     #[cfg(test)]
     use super::DoneDetailed;
@@ -3224,7 +3233,7 @@ mod native {
                     let next = crate::template::join(&at, header("location").ok_or("a redirect with no Location")?);
                     Origin { url: at.clone(), reach: ceiling }.check(&next)?;
                     if crate::address::is_https(&at) && !crate::address::is_https(&next) {
-                        return Err(rustgis_data::diagnostics::message_with_address(&next, "a redirect from https to http").into());
+                        return Err(rustgis_data::diagnostics::message_with_address(&next, DOWNGRADE_REDIRECT).into());
                     }
                     same_origin &= crate::logins::origin(&next) == first_origin;
                     at = next;
@@ -3849,9 +3858,9 @@ mod native {
                 // Never from HTTPS down to plain HTTP, however either scheme is written.
                 if crate::address::is_https(&at) && !crate::address::is_https(&next) {
                     return Err(if carried_login {
-                        "a redirect from https to http".into()
+                        DOWNGRADE_REDIRECT.into()
                     } else {
-                        rustgis_data::diagnostics::message_with_address(&next, "a redirect from https to http").into()
+                        rustgis_data::diagnostics::message_with_address(&next, DOWNGRADE_REDIRECT).into()
                     });
                 }
                 redirects += 1;

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::RustGisApp;
 use crate::theme::{Tokens, semibold};
+use rustgis_engine::render::rustgis_tiles::address::Reach;
 
 /// The commands that replace the open project.
 const REPLACES: &[&str] = &["project.new", "project.sample", "project.open", "project.openText", "project.fromTemplate"];
@@ -20,9 +21,10 @@ const REPLACES: &[&str] = &["project.new", "project.sample", "project.open", "pr
 /// What waits for the user's answer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Discard {
-    /// A command replacing the project, with its parameters, and whether it opens a project file
-    /// the user picked ([`crate::UiState::opening_file`]).
-    Replace(String, Value, bool),
+    /// A command replacing the project, with its parameters, whether it opens a project file
+    /// the user picked ([`crate::UiState::opening_file`]), and the reach of a downloaded project
+    /// it opens ([`rustgis_engine::Session::receiving`]), restored for that replacement only.
+    Replace(String, Value, bool, Option<Reach>),
     /// Quitting: the window closes once the answer allows it.
     Quit,
 }
@@ -339,9 +341,11 @@ fn save_then(app: &mut RustGisApp, what: Discard) {
 /// (`on_exit`); a replacement leaves no unsaved changes, so autosave removes it too.
 fn proceed(app: &mut RustGisApp, what: Discard) {
     match what {
-        Discard::Replace(id, params, opening_file) => {
+        Discard::Replace(id, params, opening_file, reach) => {
             app.ui.opening_file = opening_file;
+            let was = app.session.receiving(reach);
             let _ = app.run(&id, params);
+            app.session.receiving(was);
             app.ui.opening_file = false;
             app.ui.backstage = false;
             app.map.invalidate();

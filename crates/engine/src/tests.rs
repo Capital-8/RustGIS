@@ -111,6 +111,8 @@ mod elevation_tiles;
 
 #[path = "tests/layout_files.rs"]
 mod layout_files;
+#[path = "tests/layout_profiles.rs"]
+mod layout_profiles;
 #[path = "tests/layout_sections.rs"]
 mod layout_sections;
 
@@ -143,6 +145,9 @@ mod layout_legend_class_labels;
 
 #[path = "tests/layout_legend_counts.rs"]
 mod layout_legend_counts;
+
+#[path = "tests/layout_legend_order.rs"]
+mod layout_legend_order;
 
 #[path = "tests/layout_report_text.rs"]
 mod layout_report_text;
@@ -4173,17 +4178,28 @@ fn qgis_annotation_layers_import_as_graphics_layers() {
     // Given as text with no folder: the relative picture is noted, the rest comes in.
     let text = std::fs::read_to_string(&path).unwrap();
     let r = s.run("project.importQgis", &json!({"text": text})).unwrap();
-    assert!(
-        notes(&r)
-            .iter()
-            .any(|n| n.starts_with("a picture annotation's picture, which doesn't read (the first: ../data/picture.png, relative")),
-        "{:?}",
-        notes(&r)
-    );
+    assert!(notes(&r).iter().any(|n| n.contains("relative to a folder the import wasn't given")), "{:?}", notes(&r));
     let l = s.map().layer_by_name("styled annotations").unwrap();
     assert!((0..l.dataset.features.len()).all(|r| rustgis_map::graphics::kind(&l.dataset, r) != "picture"));
     let texts = (0..l.dataset.features.len()).filter(|r| rustgis_map::graphics::label(&l.dataset, *r).is_some()).count();
     assert_eq!(texts, 8, "the texts come in all the same");
+
+    // Unsafe picture annotation paths (network shares, drive-relative, web URLs, attachments) are skipped.
+    let unsafe_qgs = r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+      <maplayer type="annotation"><id>a</id><layername>Unsafe</layername><items>
+        <item type="picture" path="\\server\share\a.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+        <item type="picture" path="/\server\share\b.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+        <item type="picture" path="C:rel.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+        <item type="picture" path="https://example.com/c.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+        <item type="picture" path="attachment:d.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+      </items></maplayer></projectlayers></qgis>"#;
+    let r = s.run("project.importQgis", &json!({"text": unsafe_qgs, "dir": "/tmp"})).unwrap();
+    let l = s.map().layer_by_name("Unsafe").unwrap();
+    assert!(l.dataset.features.is_empty());
+    assert!(notes(&r).iter().any(|n| n.contains("network share")), "{:?}", notes(&r));
+    assert!(notes(&r).iter().any(|n| n.contains("drive's working folder")), "{:?}", notes(&r));
+    assert!(notes(&r).iter().any(|n| n.contains("web address")), "{:?}", notes(&r));
+    assert!(notes(&r).iter().any(|n| n.contains(".qgz project")), "{:?}", notes(&r));
 }
 
 /// A QGIS style's raster image markers draw their PNG or JPEG file, read from the style's folder;
@@ -8607,6 +8623,9 @@ fn hostile_junk() -> Vec<Value> {
         json!({"kind": "legend", "element": 1, "classLabels": [{"Countries": [null]}]}),
         json!({"kind": "legend", "element": 1, "classLabels": {"Countries": {"Africa": f64::MAX}}}),
         json!({"kind": "legend", "element": 1, "showCounts": [{"x": f64::MAX}]}),
+        json!({"kind": "legend", "element": 1, "layerOrder": vec!["x".repeat(64); 1001]}),
+        json!({"kind": "legend", "element": 1, "layerOrder": [{"Countries": [null]}, f64::MAX]}),
+        json!({"kind": "legend", "element": 1, "layerOrder": f64::MAX}),
         // A QGIS project and style whose web layer and scale range are junk.
         json!({"text": "<qgis><projectlayers><maplayer type=\"raster\" hasScaleBasedVisibilityFlag=\"1\" minScale=\"NaN\" maxScale=\"-1e308\"><datasource>type=xyz&amp;url=&amp;zmax=999</datasource><layername></layername><provider>wms</provider><pipe><rasterrenderer opacity=\"inf\"/></pipe></maplayer></projectlayers></qgis>"}),
         // A label class placed along lines, with junk the placement and style read after it.
@@ -13303,6 +13322,7 @@ fn a_manual_legend_that_overflows_still_warns_and_a_fitted_one_does_not() {
         layer_names: true,
         text_size: pt,
         exclude: &[],
+        layer_order: &[],
         labels: &labels,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -13355,6 +13375,7 @@ fn a_fit_that_cannot_make_a_legend_fit_says_so() {
         layer_names: true,
         text_size: pt,
         exclude: &[],
+        layer_order: &[],
         labels: &labels,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -13434,6 +13455,7 @@ fn a_report_says_the_fitted_legends_on_its_layouts_that_no_longer_fit() {
         layer_names: true,
         text_size: pt,
         exclude: &[],
+        layer_order: &[],
         labels: &labels,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -13499,6 +13521,7 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
         layer_names: true,
         text_size: pt,
         exclude: &[],
+        layer_order: &[],
         labels: &labels,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -40225,7 +40248,7 @@ fn keys_read_by_commands() -> Vec<(String, std::collections::BTreeSet<String>)> 
                             let call = if *m == module { name.as_str() } else { qualified.as_str() };
                             let key = format!("{m}::{name}");
                             // A dispatcher by kind: its arms read keys for other commands.
-                            if matches!(key.as_str(), "items::item_bytes" | "items::item_output") {
+                            if matches!(key.as_str(), "items::item_bytes" | "items::item_output" | "items::item_output_within") {
                                 continue;
                             }
                             if !seen.contains(&key) && args.iter().any(|a| calls(&body, call, a)) {
@@ -51347,6 +51370,66 @@ fn hand_edits_and_the_notice_on_a_geoparquet_read_in_place_follow_the_view() {
         assert_eq!(run(&mut s, classes.clone()), said);
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// On a GeoPackage read in place, the notice of a view that isn't the whole layer follows the rows
+/// the file holds, not the count GDAL keeps in `gpkg_ogr_contents`, which an `INSERT OR REPLACE`
+/// leaves high (#2898): 40 points, whose kept count says 40, 50 or 10, with the whole layer in
+/// view or a quarter of it.
+#[test]
+fn the_notice_of_a_part_of_a_geopackage_follows_its_rows_not_its_kept_count() {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    // Ten points on each of the parallels 0, 20, 40 and 60.
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..40 {
+        ds.push(Some(Geometry::Point(Coord::new(f64::from(i % 10), f64::from(i / 10 * 20)))), vec![V::Int(i64::from(i))]);
+    }
+    let dir = std::env::temp_dir().join(format!("rustgis-kept-count-notice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let whole = rustgis_geom::Extent::new(-1.0, -5.0, 10.0, 65.0);
+    let part = rustgis_geom::Extent::new(-1.0, -3.0, 10.0, 3.0);
+    // The kept count, the view, the features it reads and whether the notice is said.
+    let mut wrong = Vec::new();
+    for (kept, view, read, said) in [
+        (40, whole, 40, false),
+        (40, part, 10, true),
+        (50, whole, 40, false),
+        (50, part, 10, true),
+        (10, whole, 40, false),
+        (10, part, 10, true),
+    ] {
+        let path = dir.join(format!("pts-{kept}-{read}.gpkg"));
+        rustgis_data::io::write_path(&ds, &path).unwrap();
+        // The count and the two triggers GDAL keeps it with.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS gpkg_ogr_contents (table_name TEXT NOT NULL PRIMARY KEY, feature_count INTEGER DEFAULT NULL);
+                 INSERT OR REPLACE INTO gpkg_ogr_contents VALUES ('pts', {kept});
+                 CREATE TRIGGER IF NOT EXISTS \"trigger_insert_feature_count_pts\" AFTER INSERT ON \"pts\" BEGIN UPDATE gpkg_ogr_contents
+                   SET feature_count = feature_count + 1 WHERE lower(table_name) = lower('pts'); END;
+                 CREATE TRIGGER IF NOT EXISTS \"trigger_delete_feature_count_pts\" AFTER DELETE ON \"pts\" BEGIN UPDATE gpkg_ogr_contents
+                   SET feature_count = feature_count - 1 WHERE lower(table_name) = lower('pts'); END;"
+            ))
+            .unwrap();
+        let mut s = Session::new(Project::default());
+        let id =
+            s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let l = s.map().layer(id).unwrap();
+        assert!(l.is_streamed() && l.source.as_ref().and_then(|src| src.exact_count()) == Some(kept), "{kept}");
+        let v = view_of(&mut s, view);
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        assert_eq!(s.map().layer(id).unwrap().dataset.features.len(), read, "{kept}");
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &json!({"layer": id, "type": "graduated", "field": "n", "classes": 3})).unwrap();
+        let notices: Vec<_> =
+            s.notices_since(mark).iter().filter(|n| n.text.contains("of the view read so far")).map(|n| n.text.clone()).collect();
+        if notices.len() != usize::from(said) {
+            wrong.push(format!("kept {kept}, {read} read: {notices:?}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Raster-side projection failures retain good multipart coverage and reach both command results.
@@ -65001,6 +65084,57 @@ fn an_unread_delimited_file_is_named_once() {
 fn a_transparency_reads_back_without_float_noise() {
     assert_eq!(crate::cmd::project::percent(33.3), json!(33.3));
     assert_eq!(crate::cmd::project::percent(0.0), json!(0.0));
+}
+
+/// Every saved-item reader refuses files saved by a newer format version or requiring an unknown
+/// capability before deserializing, and Jupyter notebook import refuses any `nbformat` other than
+/// integer 4.
+#[test]
+fn saved_item_readers_refuse_future_format_requires_and_non_v4_nbformat() {
+    use base64::Engine;
+    let mut s = world();
+    let cases: &[(&str, Value)] = &[
+        ("presentation.import", json!({"name": "Deck", "pages": []})),
+        ("report.open", json!({"name": "Rep", "layer": "Cities"})),
+        ("notebook.open", json!({"name": "Notes", "cells": []})),
+        ("bookmark.import", json!({"type": "rustgisBookmarks", "bookmarks": []})),
+    ];
+    for (cmd, base) in cases {
+        let mut future = base.clone();
+        future["format"] = json!(999);
+        let err = s.run(cmd, &json!({"text": future.to_string()})).unwrap_err();
+        assert!(err.contains("newer RustGIS"), "{cmd} future format: {err}");
+
+        let mut req = base.clone();
+        req["requires"] = json!(["future-feature-x"]);
+        let err = s.run(cmd, &json!({"text": req.to_string()})).unwrap_err();
+        assert!(err.contains("future-feature-x"), "{cmd} unknown requires: {err}");
+    }
+
+    // Deep learning package (`dl.import`) checks `model.json` inside the ZIP archive.
+    let make_dlpk = |model_json: &Value| -> String {
+        let buf = rustgis_data::zip::write(&[("model.json".into(), model_json.to_string().into_bytes())]).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(buf)
+    };
+    let future_dl = make_dlpk(&json!({"format": 999, "name": "M"}));
+    let err = s.run("dl.import", &json!({"data": future_dl})).unwrap_err();
+    assert!(err.contains("newer RustGIS"), "dl.import future format: {err}");
+    let req_dl = make_dlpk(&json!({"requires": ["future-dl-op"], "name": "M"}));
+    let err = s.run("dl.import", &json!({"data": req_dl})).unwrap_err();
+    assert!(err.contains("future-dl-op"), "dl.import unknown requires: {err}");
+
+    // Jupyter notebooks must declare integer `nbformat: 4`.
+    for (bad, needle) in [
+        (json!({"nbformat": 5, "cells": []}), "nbformat 5"),
+        (json!({"nbformat": 3, "cells": []}), "nbformat 3"),
+        (json!({"nbformat": "4", "cells": []}), "nbformat"),
+        (json!({"nbformat": null, "cells": []}), "nbformat"),
+    ] {
+        let err = s.run("notebook.open", &json!({"text": bad.to_string()})).unwrap_err();
+        assert!(err.contains(needle), "expected {needle} for {bad}, got: {err}");
+    }
+    let ok_v4 = json!({"nbformat": 4, "cells": [{"cell_type": "markdown", "source": "ok"}]});
+    s.run("notebook.open", &json!({"text": ok_v4.to_string()})).unwrap();
 }
 
 /// Headless sessions emit the CJK font-folder scan notice once through `Session::run` when a

@@ -533,6 +533,7 @@ fn draw_page(
                 hide_other,
                 show_no_data,
                 exclude,
+                layer_order,
                 columns,
                 labels,
                 color,
@@ -568,6 +569,7 @@ fn draw_page(
                         hide_other: *hide_other,
                         names,
                         exclude,
+                        layer_order,
                         labels,
                         class_labels,
                         counts: show_counts.shown().then(|| Counts {
@@ -692,6 +694,8 @@ fn draw_page(
                     None => placeholder(&mut pm, r, "Chart", ppp),
                 }
             }
+            // What it reads and draws comes in its own steps (#2863 parts 2b to 2d).
+            ElementKind::Profile(_) => placeholder(&mut pm, r, "Profile", ppp),
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 // Square corners filled as before, so an existing layout draws to the same pixels.
                 let rounded = rounded_rect(r, (*radius * PT_PER_MM * ppp) as f32);
@@ -1026,6 +1030,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             hide_other: false,
             show_no_data: false,
             exclude: Vec::new(),
+            layer_order: Default::default(),
             columns,
             labels: BTreeMap::new(),
             color: None,

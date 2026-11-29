@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{FORMAT, ModelGraph, ModelNodeKind, ModelStep, Project};
+use crate::cmd::exports::Output;
 
 impl Serialize for Project {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -169,10 +170,12 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("blank-paper", command_uses_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
     ("layout-section", command_uses_section),
+    ("layout-profile", command_uses_profile),
     ("layout-text-size", command_uses_text_size),
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
     ("layout-legend-counts", command_uses_legend_counts),
+    ("layout-legend-order", command_uses_legend_order),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
     ("label-weight", command_weighs_labels),
@@ -219,10 +222,14 @@ fn command_sets_publication_legend(id: &str, params: &Value) -> bool {
 
 /// A saved `raster.symbology` that sets a Shaded Relief's shadow softness (#3144): an older reader
 /// runs it without the key, saying nothing, so the shadows would be traced at the default disc.
-/// `null` asks for that default.
+/// Read as the command reads it (its type, and a numeric string is its number): `null` and the
+/// default, which the command keeps as none, ask for that disc; another renderer reads no softness.
 fn command_sets_shadow_softness(id: &str, params: &Value) -> bool {
     match id {
-        "raster.symbology" => params.get("shadowSoftness").is_some_and(|v| !v.is_null()),
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && crate::cmd::f(params, "shadowSoftness").is_some_and(|v| v != rustgis_map::shadow::SOFT_EDGE)
+        }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_shadow_softness)),
         _ => false,
     }
@@ -230,11 +237,11 @@ fn command_sets_shadow_softness(id: &str, params: &Value) -> bool {
 
 /// A saved `raster.symbology` that sets a Shaded Relief's aerial perspective (#3141): an older reader
 /// runs it without the key, saying nothing, so the low ground would be drawn without its haze.
-/// Read as the command reads it (a numeric string is its number): `null` and 0 ask for none,
-/// which an older reader draws.
+/// Read as the command reads it (its type, and a numeric string is its number): `null` and 0 ask
+/// for none, which an older reader draws; another renderer reads no aerial perspective.
 fn command_sets_aerial(id: &str, params: &Value) -> bool {
     match id {
-        "raster.symbology" => crate::cmd::f(params, "aerial").is_some_and(|v| v != 0.0),
+        "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "aerial").is_some_and(|v| v != 0.0),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_aerial)),
         _ => false,
     }
@@ -480,6 +487,23 @@ fn legend_labels_classes(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_labels_classes()
 }
 
+/// A layout command that gives a legend its own order of layers (#3279): an older reader ignores
+/// `layerOrder`, and a legend saved with it, listing them as the map draws them. `null` and an
+/// empty list only give the map's order back.
+fn command_uses_legend_order(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("layerOrder").and_then(Value::as_array).is_some_and(|names| !names.is_empty()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"layer_order\""], legend_orders_layers),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_order)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend with its own order of layers.
+fn legend_orders_layers(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::Legend { layer_order, .. } if !layer_order.is_empty())
+}
+
 /// A layout command that makes a legend show feature counts (#3237): an older reader ignores
 /// `showCounts`, and a legend saved with it, drawing no numbers. `false` and `null` ask for what
 /// it draws.
@@ -518,6 +542,17 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
         // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
         "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"sections\""], |e| e.kind.has_sections()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_section)),
+        _ => false,
+    }
+}
+
+/// A layout command that brings in a profile beside a map frame (#2863 part 2): an older reader
+/// refuses the kind `Profile` of a layout file.
+fn command_uses_profile(id: &str, params: &Value) -> bool {
+    match id {
+        // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"Profile\""], |e| e.kind.is_profile()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
         _ => false,
     }
 }
@@ -1289,20 +1324,31 @@ struct Item<'a, T> {
 }
 
 /// A map file has its own header, independent of the project it came from.
+#[cfg(test)]
 pub(crate) fn map_file_bytes(map: &Map) -> Result<Vec<u8>, String> {
+    map_file_within(map, Output::UNLIMITED)
+}
+
+/// The map file of `map`, with its own header, for the file `out` describes.
+pub(crate) fn map_file_within(map: &Map, out: Output<'_>) -> Result<Vec<u8>, String> {
     let mut requires = map_capabilities([map]);
     if map.needs_wkt() {
         requires.push("crs-wkt");
     }
-    serde_json::to_vec(&Item { format: FORMAT, requires, value: map }).map_err(|e| e.to_string())
+    out.json(&Item { format: FORMAT, requires, value: map })
 }
 
 /// A layout file has its own header, as a map file has: what its elements use, as the project
 /// holding it requires for them (#2277). Indented, as layout files have always been written. No
 /// `crs-wkt`: a layout holds no coordinate system, only a measured grid's as text.
 pub fn layout_file_bytes(layout: &rustgis_map::layout::Layout) -> Result<Vec<u8>, String> {
+    layout_file_within(layout, Output::UNLIMITED)
+}
+
+/// [`layout_file_bytes`] for the file `out` describes.
+pub(crate) fn layout_file_within(layout: &rustgis_map::layout::Layout, out: Output<'_>) -> Result<Vec<u8>, String> {
     let requires = layout_capabilities(std::slice::from_ref(layout));
-    serde_json::to_vec_pretty(&Item { format: FORMAT, requires, value: layout }).map_err(|e| e.to_string())
+    out.json_pretty(&Item { format: FORMAT, requires, value: layout })
 }
 
 /// What the elements of `layouts` use that an older reader would draw without and save again
@@ -1322,10 +1368,12 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(charts_outlined), "layout-chart-outline"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
+        (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
+        (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
         (elements().any(text_statistics), "layout-text-statistics"),
@@ -1336,12 +1384,19 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
 }
 
 /// A layer file keeps the same renderer capabilities as the layer saved inside a project.
+#[cfg(test)]
 pub(crate) fn layer_file_bytes(layer: &Layer) -> Result<Vec<u8>, String> {
+    layer_file_within(layer, Output::UNLIMITED)
+}
+
+/// The layer file of `layer`, with the same renderer capabilities as the layer saved inside a
+/// project, for the file `out` describes.
+pub(crate) fn layer_file_within(layer: &Layer, out: Output<'_>) -> Result<Vec<u8>, String> {
     let mut requires = layer_capabilities(layer);
     if layer.needs_wkt() {
         requires.push("crs-wkt");
     }
-    serde_json::to_vec(&Item { format: FORMAT, requires, value: layer }).map_err(|e| e.to_string())
+    out.json(&Item { format: FORMAT, requires, value: layer })
 }
 
 /// Only executable export options require the capability, not fields in unrelated data.
@@ -1634,6 +1689,13 @@ mod tests {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD.encode(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"/>"#)
         };
+        // A profile beside a frame with no section line of its own, so it needs only its own.
+        let profile_layout = {
+            let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_profile.rgis")).unwrap();
+            let mut layout = serde_json::to_value(&fixture).unwrap()["layouts"][0].clone();
+            layout["elements"][0]["kind"]["MapFrame"]["sections"] = json!([]);
+            layout.to_string()
+        };
         let chart = json!({"kind": "chart"});
         let samples: Vec<(&[&str], &str, Value)> = vec![
             (&["slope-percent"], "raster.function", json!({"function": "slope", "units": "percent"})),
@@ -1658,10 +1720,12 @@ mod tests {
             (&["blank-paper"], "map.basemap", json!({"name": "blank", "color": "#112233"})),
             (&["layout-frame-border"], "layout.update", json!({"element": 1, "border": {}})),
             (&["layout-section"], "layout.update", json!({"element": 1, "section": {"name": "A", "y": 0}})),
+            (&["layout-profile"], "layout.import", json!({"text": profile_layout})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
+            (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),
             (&["label-weight"], "labels.placement", json!({"weight": 9})),
@@ -1682,6 +1746,17 @@ mod tests {
             // Read as the command reads it: a numeric string is its number, so "0" is none too.
             (&[], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0"})),
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
+            // Only a Shaded Relief draws them, its type read as the command reads it: left out, the
+            // command draws a stretch, which an older reader draws the same.
+            (&[], "raster.symbology", json!({"type": "stretch", "aerial": 0.6, "shadowSoftness": 1.5})),
+            (&[], "raster.symbology", json!({"aerial": 0.6, "shadowSoftness": 1.5})),
+            (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "hillshade", "aerial": 0.6})),
+            (&["shaded-relief-shadow-softness"], "raster.symbology", json!({"type": "Shaded Relief", "shadowSoftness": 1.5})),
+            // The default softness, 5, is kept as none, which an older reader draws; a numeric
+            // string is its number.
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": 5})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "5"})),
+            (&["shaded-relief-shadow-softness"], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "1.5"})),
             // An SVG image is a picture marker as well, in a node as in a saved command.
             (&["picture-markers", "svg-markers"], "layer.marker", json!({"image": svg})),
             (&[], "buffer", json!({"input": "Cities", "distance": 1})),
@@ -1702,9 +1777,14 @@ mod tests {
         let missing: Vec<&str> = COMMAND_CAPABILITIES.iter().map(|&(name, _)| name).filter(|name| !covered.contains(name)).collect();
         assert!(missing.is_empty(), "add a sample for each command capability, missing: {missing:?}");
         // A saved script's step is read as the command reads it too.
-        for (aerial, needs) in [("0", false), ("0.5", true)] {
-            let script = format!(r#"raster.symbology {{"type": "shadedRelief", "aerial": "{aerial}"}}"#);
-            assert_eq!(command_sets_aerial("script.run", &json!({ "script": script })), needs, "{aerial}");
+        for (key, value, needs) in
+            [("aerial", "0", false), ("aerial", "0.5", true), ("shadowSoftness", "5", false), ("shadowSoftness", "1.5", true)]
+        {
+            for kind in ["shadedRelief", "stretch"] {
+                let script = format!(r#"raster.symbology {{"type": "{kind}", "{key}": "{value}"}}"#);
+                let uses = if key == "aerial" { command_sets_aerial } else { command_sets_shadow_softness };
+                assert_eq!(uses("script.run", &json!({ "script": script })), needs && kind == "shadedRelief", "{kind} {key} {value}");
+            }
         }
     }
 
