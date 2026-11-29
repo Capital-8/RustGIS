@@ -41,7 +41,7 @@ pub fn commands() -> Vec<C> {
             r#"{"url": "a WCS address", "type"?: "wcs", "layer": "the coverage's name", "text"?: "the capabilities document, when already fetched", "documents"?: "additional fetched documents, as service.layers", "source_url"?: "the listed coverage's source_url", "describe"?: "its DescribeCoverage answer, when already fetched", "bbox"?: [west, south, east, north] | "view" (the default) | "full", "connection"?: "the saved web-service connection id whose login the request uses", "anonymous"?: boolean (never use a saved login for the coverage or its description)} → the GetCoverage address of a GeoTIFF (layer.addUrl adds it), its area in longitude/latitude, and "coverageCrs": the coverage's own system when it is asked in it (as layer.addUrl takes it, for an answer that doesn't say its system)"#,
         ),
         C::new("catalog.search", "Search Catalogue", "Home › Add", catalog_search).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).view().params(
-            r#"{"url": "a catalogue's CSW address", "query"?: "words anywhere in the records", "bbox"?: [west, south, east, north] | "view" (none by default), "start"?: "the first record's position (a page's next)", "text"?: "the GetRecords answer, when already fetched", "connection"?: "as service.layers"} → records with their service and download links (service.add or layer.addUrl add them; a link with "fromDocument": true came from a catalogue read from the internet: give layer.addUrl that too)"#,
+            r#"{"url": "a catalogue's CSW address", "query"?: "words anywhere in the records", "bbox"?: [west, south, east, north] | "view" (none by default; one across the antimeridian isn't asked for, which a note says), "start"?: "the first record's position (a page's next)", "bboxCrs"?: "CRS84" | "none" (how the area's coordinate system is named to the catalogue; by default CRS84, and none when the catalogue answers that with an exception to a request RustGIS makes (a supplied text isn't asked again); the answer's bboxCrs says which was read, to give with its next page), "text"?: "the GetRecords answer, when already fetched", "connection"?: "as service.layers"} → records with their service and download links (service.add or layer.addUrl add them; a link with "fromDocument": true came from a catalogue read from the internet: give layer.addUrl that too)"#,
         ),
     ];
     commands.extend(group::commands());
@@ -150,8 +150,7 @@ const MAX_SERVICE_DOCUMENTS: usize = 32;
 /// this byte budget applies only to the linked dataset documents.
 pub(crate) const MAX_DATASET_BYTES: usize = if cfg!(test) { 64 << 10 } else { 64 << 20 };
 /// A notice for legend pictures the layer cannot keep because of their addresses.
-const LEGENDS_LEFT_OUT_NOTICE: &str =
-    "{n} legend picture(s) the service listed were left out: their addresses are too long or do not use HTTP or HTTPS";
+const LEGENDS_LEFT_OUT_NOTICE: &str = "{n} legend picture(s) the service listed were left out: their addresses are too long or do not use HTTP or HTTPS, or the pictures aren't PNG or JPEG";
 
 /// Most bytes of document addresses a listing repeats: each listed layer's `source_url` is its
 /// document's address, which nothing bounds (a landing page links to any collections address).
@@ -536,7 +535,7 @@ pub fn features_answer(s: &mut Session, name: &str, url: &str, bytes: Vec<u8>, b
     let (bytes, assumed) = rustgis_data::ogc::place_answer(bytes, url, bounds);
     // Once per kind with a count over the command (a service group reads many answers).
     if let Some(assumed) = assumed {
-        s.notify_counted(None, assumed.template(), 1);
+        s.notify_counted(assumed.loss(), assumed.template(), 1);
     }
     bytes
 }
@@ -603,10 +602,11 @@ pub(crate) fn bounds_of(v: Option<&Value>) -> Result<Option<[f64; 4]>, String> {
 /// layer's pages, its description read first, see [`begin`](rustgis_data::ogc::begin)): at most
 /// `max` bytes of features. The description waits at most
 /// [`DESCRIPTION_TIMEOUT`](rustgis_data::ogc::DESCRIPTION_TIMEOUT) and takes at most
-/// [`DESCRIPTION_MAX`](rustgis_data::ogc::DESCRIPTION_MAX) bytes, apart; the features
-/// [`BLOCKING_TIMEOUT`](crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT) in all after it
-/// (75 s at most). A page is fetched only where the page before it may point. With `public` (a
-/// layer a document read from the internet lists), only internet addresses are fetched.
+/// [`DESCRIPTION_MAX`](rustgis_data::ogc::DESCRIPTION_MAX) bytes. Feature requests share
+/// [`BLOCKING_TIMEOUT`](crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT). An ArcGIS
+/// description before the features has its own deadline (75 s at most in total). A WFS description
+/// after a rejected offset shares the running feature deadline. A page is fetched only where
+/// the page before it may point. With `public`, only internet addresses are fetched.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usize, public: bool) -> Result<Vec<u8>, String> {
     // Its features alone: what they are used for (a task's input, an export) has no layer to draw
@@ -766,16 +766,17 @@ fn download_layer_with(
             Step::Fetch(pages) => pages,
         };
         let describing = pages.describing();
+        let before_features = describing && pages.read() == 0;
         let allowed = previous.as_ref().map_or_else(|| address::check(pages.next_url(), None), |origin| origin.check(pages.next_url()));
         let answer = allowed.and_then(|()| {
             let wait = until.saturating_duration_since(std::time::Instant::now());
-            // A layer's description is small: one that hangs is given up on, and its features
-            // asked for as they are.
+            // A description gets a short wait. On timeout WFS keeps the rows already read;
+            // other services proceed without the schema.
             let wait =
                 if describing { wait.min(DESCRIPTION_TIMEOUT) } else { pages.page_timeout().map_or(wait, |timeout| wait.min(timeout)) };
             // Said as a timeout, so its error says how to add the layer instead.
             if wait.is_zero() {
-                return Err("the pages timed out".to_string());
+                return Err(rustgis_data::diagnostics::fetch_reason::PAGES_TIMED_OUT.into());
             }
             // A description has a small budget of its own.
             let budget = if describing { left.min(DESCRIPTION_MAX) } else { left };
@@ -793,8 +794,9 @@ fn download_layer_with(
             Ok(page)
         });
         step = (*pages).land(answer);
-        // Nor their time: the features have all of it from when the description is in.
-        if describing {
+        // A description before the features leaves their full budget. A WFS description
+        // fetched after a rejected offset shares the existing deadline.
+        if before_features {
             until = std::time::Instant::now() + cache::BLOCKING_TIMEOUT;
             if let Step::Fetch(pages) = &mut step {
                 drawing = pages.take_drawing_info();
@@ -1496,7 +1498,9 @@ fn add_discovered(s: &mut Session, p: &Value, url: &str, want: &str, found: &Dis
             s.notify_counted(
                 Some(rustgis_data::loss::LossCode::DroppedLegend),
                 LEGENDS_LEFT_OUT_NOTICE,
-                u32::try_from(offered.saturating_sub(legends.len())).unwrap_or(u32::MAX),
+                // Those its address checks refused, and those the service offered that RustGIS
+                // can't show (another format, or an `ftp:` address).
+                u32::try_from(offered.saturating_sub(legends.len()).saturating_add(layer.legends_left_out)).unwrap_or(u32::MAX),
             );
             if !legends.is_empty() {
                 add["legend"] = json!(legends);
@@ -1857,17 +1861,80 @@ fn coverage(s: &mut Session, p: &Value) -> CmdResult {
     Ok(out)
 }
 
+/// Said when the records read are those of an area asked for without its coordinate system.
+pub const AREA_UNNAMED: &str = "the catalogue answered with an exception when the area's coordinate system was named (CRS84), so it was asked again without it, longitude first";
+
+/// Said when an area across the antimeridian was given: it isn't asked for ([`search_area`]).
+pub const AREA_ACROSS_ANTIMERIDIAN: &str =
+    "the area crosses the antimeridian, which the catalogue isn't asked for: the whole catalogue is searched";
+
+/// The notes `catalog.search` gives about its words alone, the same on every page of a search:
+/// control characters left out and words cut.
+pub fn words_notes(query: &str) -> Vec<String> {
+    let (_, unwritable, cut) = rustgis_data::ogc::search_words(query);
+    let mut notes = Vec::new();
+    if unwritable > 0 {
+        notes.push(format!("control characters left out of the words searched for: {unwritable}"));
+    }
+    if cut > 0 {
+        notes.push(format!("the words are cut to {} characters; left out: {cut}", rustgis_data::ogc::MAX_SEARCH_WORDS));
+    }
+    notes
+}
+
+/// The area `catalog.search` asks for, if any. A box across the antimeridian isn't asked for: the
+/// whole catalogue is searched.
+fn search_area(s: &Session, p: &Value) -> Result<Option<[f64; 4]>, String> {
+    match p.get("bbox") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(super::catalogs::area(s, p)?).filter(|a| a[0] <= a[2])),
+    }
+}
+
+/// Whether `catalog.search` names its area's coordinate system; `None` when it isn't told, so one
+/// refused with it named is asked for again without ([`records_again`]).
+fn area_named(p: &Value) -> Result<Option<bool>, String> {
+    match p.get("bboxCrs") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) if v == "CRS84" => Ok(Some(true)),
+        Some(v) if v == "none" => Ok(Some(false)),
+        Some(_) => Err("bboxCrs is \"CRS84\" or \"none\"".into()),
+    }
+}
+
 /// The GetRecords request `catalog.search` makes of its parameters (the app fetches it first).
 pub fn records_request(s: &Session, p: &Value) -> Result<String, String> {
     let url = url_of(p)?;
     let words = ps(p, "query").unwrap_or("");
-    let bbox = match p.get("bbox") {
-        None | Some(Value::Null) => None,
-        // A box across the antimeridian isn't asked for: the whole catalogue is searched.
-        Some(_) => Some(super::catalogs::area(s, p)?).filter(|a| a[0] <= a[2]),
-    };
+    let bbox = search_area(s, p)?;
+    let named = area_named(p)?.unwrap_or(true);
     let start = p.get("start").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1_000_000);
-    Ok(crate::render::rustgis_tiles::logins::inherit(url, &rustgis_data::ogc::records_url(url, words, bbox, start)))
+    Ok(crate::render::rustgis_tiles::logins::inherit(url, &rustgis_data::ogc::records_url(url, words, bbox, named, start)))
+}
+
+/// `catalog.search`'s parameters for asking again after the answer `body`: the catalogue answered
+/// an area whose coordinate system was named with an exception, so it is asked for without
+/// ([`AREA_UNNAMED`]). With them, the error the answer is. `None` when there is nothing to ask again.
+pub fn records_again(s: &Session, p: &Value, body: &[u8]) -> Option<(Value, String)> {
+    if area_named(p).ok()?.is_some() || search_area(s, p).ok()?.is_none() || !rustgis_data::ogc::records_refused(body) {
+        return None;
+    }
+    let url = url_of(p).ok()?;
+    let refused = crate::sources::message_with_address(url, &rustgis_data::ogc::parse_records(url, body).err()?);
+    let mut again = p.clone();
+    again.as_object_mut()?.remove("text");
+    again["bboxCrs"] = json!("none");
+    Some((again, refused))
+}
+
+/// The error of a search refused with its area's coordinate system named (`first`) and failed
+/// again without (`second`): the first, with what the second says besides.
+pub fn refused_again(first: &str, second: &str) -> String {
+    let shared = first.match_indices(": ").filter_map(|(i, _)| first.get(..i + 2)).filter(|label| second.starts_with(label)).last();
+    match second.strip_prefix(shared.unwrap_or("")) {
+        Some(rest) if first != second => format!("{first} (asked again without the area's coordinate system: {rest})"),
+        _ => first.to_string(),
+    }
 }
 
 /// A WCS coverage's answer is a GeoTIFF; anything else (an XML exception, an HTML page, plain
@@ -1905,13 +1972,40 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
         None if ps(p, "text").is_some() && !s.policy_user() => within.min(Reach::Public),
         None => within,
     };
-    let (page, reach) = match ps(p, "text") {
-        Some(text) => (
-            rustgis_data::ogc::parse_records(&request, text.as_bytes()).map_err(|e| crate::sources::message_with_address(url, &e))?,
-            within,
-        ),
-        None => fetch_records(url, &request, within)?,
+    let mut named = area_named(p)?.unwrap_or(true);
+    let mut notes = Vec::new();
+    let parse = |request: &str, bytes: &[u8]| {
+        rustgis_data::ogc::parse_records(request, bytes).map_err(|e| crate::sources::message_with_address(url, &e))
     };
+    let (request, page, reach) = match ps(p, "text") {
+        Some(text) => {
+            let page = parse(&request, text.as_bytes())?;
+            (request, page, within)
+        }
+        None => {
+            let (bytes, reach) = fetch_records(url, &request, within)?;
+            match records_again(s, p, &bytes) {
+                None => {
+                    let page = parse(&request, &bytes)?;
+                    (request, page, reach)
+                }
+                Some((again, refused)) => {
+                    let request = records_request(s, &again)?;
+                    let within = within.min(cache::ceiling_for(&request));
+                    let (page, reach) = fetch_records(url, &request, within)
+                        .and_then(|(bytes, reach)| Ok((parse(&request, &bytes)?, reach)))
+                        .map_err(|second| refused_again(&refused, &second))?;
+                    named = false;
+                    notes.push(AREA_UNNAMED.to_string());
+                    (request, page, reach)
+                }
+            }
+        }
+    };
+    notes.extend(words_notes(ps(p, "query").unwrap_or("")));
+    if p.get("bbox").is_some_and(|b| !b.is_null()) && search_area(s, p)?.is_none() {
+        notes.push(AREA_ACROSS_ANTIMERIDIAN.to_string());
+    }
     let mut dropped = 0usize;
     let records: Vec<Value> = page
         .records
@@ -1941,8 +2035,14 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
         .collect();
     let mut out = json!({"matched": page.matched, "count": records.len(), "next": page.next, "records": records, "request": request});
     if dropped > 0 {
-        out["notes"] =
-            json!([format!("{dropped} links point to addresses RustGIS won't fetch for a catalogue on the web and are left out")]);
+        notes.push(format!("{dropped} links point to addresses RustGIS won't fetch for a catalogue on the web and are left out"));
+    }
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    // Given with the next page, it is read as this one was.
+    if search_area(s, p)?.is_some() {
+        out["bboxCrs"] = json!(if named { "CRS84" } else { "none" });
     }
     if !s.policy_user() {
         crate::sources::redact_url_fields(&mut out);
@@ -1950,18 +2050,18 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
     Ok(out)
 }
 
-/// Reads a page of records within `ceiling`, with the reach the fetch connected at.
+/// Reads a GetRecords answer within `ceiling`, with the reach the fetch connected at.
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_records(url: &str, request: &str, ceiling: Reach) -> Result<(rustgis_data::ogc::RecordPage, Reach), String> {
+fn fetch_records(url: &str, request: &str, ceiling: Reach) -> Result<(Vec<u8>, Reach), String> {
     let fetched = cache::download_blocking_with_origin_within(request, cache::MAX_DOWNLOAD, cache::BLOCKING_TIMEOUT, &[], ceiling)
         .map_err(cache::large_file_hint)
         .map_err(|e| crate::sources::message_with_address(url, &e))?;
-    let page = rustgis_data::ogc::parse_records(request, &fetched.bytes).map_err(|e| crate::sources::message_with_address(url, &e))?;
-    Ok((page, fetched.origin.reach()))
+    let reach = fetched.origin.reach();
+    Ok((fetched.bytes, reach))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn fetch_records(url: &str, _: &str, _: Reach) -> Result<(rustgis_data::ogc::RecordPage, Reach), String> {
+fn fetch_records(url: &str, _: &str, _: Reach) -> Result<(Vec<u8>, Reach), String> {
     Err(crate::sources::message_with_address(url, "in the web app, use Home › Add › Add Data › From Service › Search Catalogue"))
 }
 
@@ -2261,6 +2361,62 @@ mod tests {
         }
     }
 
+    /// The native reader charges the sorted retry to the same byte budget. An exhausted
+    /// budget must still leave at least the rows that survived the original offset refusal.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn wfs_native_byte_budget_preserves_original_row_count() {
+        use crate::render::rustgis_tiles::{address::Origin, cache::Fetched};
+        let root = "https://gis.example.invalid/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=roads";
+        let first = br#"{"features":[{"id":"old.1"},{"id":"old.2"},{"id":"old.3"}]}"#;
+        let hits = br#"<FeatureCollection numberMatched="4"/>"#;
+        let schema = br#"<x:schema xmlns:x="http://www.w3.org/2001/XMLSchema"><x:element name="roads"><x:complexType><x:sequence><x:element name="k" type="x:int"/></x:sequence></x:complexType></x:element></x:schema>"#;
+        for count in [1, 3] {
+            let mut sorted = json!({"features": (1..=count)
+                .map(|key| json!({"id":format!("sorted.{key}"),"properties":{"k":key}}))
+                .collect::<Vec<_>>() })
+            .to_string()
+            .into_bytes();
+            sorted.resize(sorted.len().max(schema.len()), b' ');
+            let max = first.len() + hits.len() + sorted.len();
+            let mut s = Session::new(crate::Project::default());
+            let mut exhausted = false;
+            let result = download_layer_with(&mut s, "roads", root, max, false, |url, budget, _, ceiling| {
+                let bytes = if url.contains("REQUEST=DescribeFeatureType") {
+                    assert!(budget <= rustgis_data::ogc::DESCRIPTION_MAX);
+                    schema.to_vec()
+                } else if url.contains("RESULTTYPE=hits") {
+                    hits.to_vec()
+                } else if url.contains("STARTINDEX=0") {
+                    assert_eq!(budget, sorted.len());
+                    sorted.clone()
+                } else if url.contains("SORTBY=k") {
+                    assert_eq!(budget, 0);
+                    exhausted = true;
+                    return Err("the pages are larger than RustGIS downloads".into());
+                } else if url.contains("STARTINDEX=3") {
+                    return Err("HTTP 400".into());
+                } else {
+                    assert_eq!(url, root);
+                    first.to_vec()
+                };
+                Ok(Fetched { bytes, origin: Origin::named(url).narrow_reach(ceiling) })
+            });
+            let (Downloaded::Bytes(bytes), _) = result.unwrap() else { panic!("GeoJSON pages") };
+            let doc: Value = serde_json::from_slice(&bytes).unwrap();
+            let ids: Vec<_> = doc["features"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+            if count == 1 {
+                assert_eq!(ids, ["old.1", "old.2", "old.3"]);
+                assert!(!exhausted);
+            } else {
+                assert_eq!(ids, ["sorted.1", "sorted.2", "sorted.3"]);
+                assert!(exhausted);
+            }
+            let note = &s.notices_since(0)[0].text;
+            assert!(note.contains("3 of 4 WFS features read"), "{note}");
+        }
+    }
+
     /// A document a service links to is fetched within the reach its linking document's fetch was
     /// observed at: from a landing page on the internet, only the internet, however the links are
     /// spelled; from one on this computer or the local network, wherever they point (a self-hosted
@@ -2421,6 +2577,7 @@ mod tests {
                 time: None,
                 feature_info: None,
                 legends: Vec::new(),
+                legends_left_out: 0,
                 zooms: None,
             }],
             ..Service::default()

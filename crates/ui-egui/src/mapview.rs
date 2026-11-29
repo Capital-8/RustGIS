@@ -240,6 +240,13 @@ pub struct Toast {
     pub id: u64,
 }
 
+impl Toast {
+    /// Whether it still shows at `now`: errors stay longer.
+    pub(crate) fn live(&self, now: f64) -> bool {
+        now - self.at < if self.error { 6.0 } else { 3.0 }
+    }
+}
+
 /// A selection outline belongs to one unchanged view, not just to a tool code.
 struct SelectionGesture {
     tool: Tool,
@@ -301,6 +308,8 @@ pub struct MapView {
     sketch: Vec<Coord>,
     selection_gesture: Option<SelectionGesture>,
     radius_preview: Option<(Coord, f64, Vec<Option<Pos2>>)>,
+    radius_text: String,
+    radius_imperial: bool,
     /// A finished measurement stays on screen until the next click.
     sketch_done: bool,
     /// The next click splits the selected lines there (Editing pane › Split).
@@ -454,6 +463,8 @@ impl Default for MapView {
             sketch: Vec::new(),
             selection_gesture: None,
             radius_preview: None,
+            radius_text: String::new(),
+            radius_imperial: false,
             sketch_done: false,
             split_mode: false,
             vertex: None,
@@ -600,6 +611,34 @@ impl MapView {
         let live = self.frame_times.back().is_some_and(|t| *t > now - 0.5);
         live.then(|| self.frame_times.iter().filter(|t| **t > now - 1.0).count())
     }
+    /// Drops what the map keeps only to draw sooner, for a system short of memory: the moving
+    /// globe's and tilted map's drapes, and what [`MapView::drop_gpu`] does.
+    pub(crate) fn release_memory(&mut self) {
+        self.drape.clear();
+        self.tilt_drape.clear();
+        self.drop_gpu();
+        // A frame drawn mid-motion, finished or stopped, would put back the drawing copies of
+        // its map when taken: it is let go untaken.
+        let relay = self.motion_frame.relay.clone();
+        self.motion_frame = Default::default();
+        self.motion_frame.relay = relay;
+        self.motion_dropped = false;
+    }
+
+    /// Drops the GPU renderer's scenes, textures and buffers (the renderer itself too): a frame
+    /// drawn on the GPU after this makes them again.
+    pub(crate) fn drop_gpu(&mut self) {
+        self.gpu_renderer = None;
+        self.gpu_frame = None;
+        // (No live GPU scene is left to keep the tile key for.)
+        self.live_rev = None;
+        self.split_gpu = None;
+        for target in [&self.gpu_target, &self.gpu_target_split] {
+            *target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        self.invalidate();
+    }
+
     /// Forces a re-render on the next frame; also drops the GPU frame (the backend toggle
     /// relies on it).
     pub fn invalidate(&mut self) {
@@ -670,6 +709,12 @@ impl MapView {
         if self.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::Label { .. })) {
             self.drag = None;
         }
+    }
+
+    /// Adds a point to the unfinished sketch.
+    #[cfg(test)]
+    pub(crate) fn add_sketch_point_for_tests(&mut self, point: Coord) {
+        self.sketch.push(point);
     }
 
     #[cfg(test)]
@@ -799,15 +844,7 @@ pub(crate) fn leave_gpu_if_out_of_memory(app: &mut RustGisApp) {
         return;
     }
     app.map.gpu_enabled = false;
-    app.map.gpu_renderer = None;
-    app.map.gpu_frame = None;
-    // (No live GPU scene is left to keep the tile key for.)
-    app.map.live_rev = None;
-    app.map.split_gpu = None;
-    for target in [&app.map.gpu_target, &app.map.gpu_target_split] {
-        *target.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-    app.map.invalidate();
+    app.map.drop_gpu();
     app.session.notify(
         tl!(
             "The graphics card ran out of memory, so the map is now drawn without it (CPU), which is slower. Click CPU in the status bar to try the graphics card again, with a smaller window or fewer layers."
@@ -826,7 +863,11 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     app.map.follow_project(app.session.opened);
     let t = Tokens::get(ui.ctx());
     crate::modelbuilder::follow_view(app);
-    view_tabs(app, ui, &t);
+    // A shell with its own interface (the touch interface) switches views itself.
+    if app.chrome.is_none() {
+        view_tabs(app, ui, &t);
+    }
+    app.ui.in_use.drawn(crate::inuse::Pane::View, ui.layer_id(), ui.available_rect_before_wrap());
     crate::vertexedit::cancel_stale_drag(app);
     crate::vertexedit::say_unplaced(app);
     if app.mb.shown() {
@@ -985,6 +1026,7 @@ fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &T
     }
 }
 
+/// Draws the interactive map and its active tool controls before dispatching pointer gestures.
 fn main_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let t = *t;
     let rect = ui.available_rect_before_wrap();
@@ -1003,6 +1045,12 @@ fn main_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let time = now(ui);
     app.map.record_frame(time);
 
+    if app.session.tool == Tool::SelectRadius {
+        sync_radius_units(app);
+        if !app.map.hide_overlays {
+            radius_panel(app, ui, rect);
+        }
+    }
     interact(app, ui, &resp, rect);
 
     // Render when the map changed and we're not in the middle of a pan/zoom: meanwhile the flat
@@ -2696,6 +2744,47 @@ fn finish_area_selection(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
     }
 }
 
+/// Preserves the entered physical distance on unit changes, even while the editor is hidden.
+fn sync_radius_units(app: &mut RustGisApp) {
+    let imperial = app.ui.measurement_imperial;
+    if imperial != app.map.radius_imperial {
+        if app.map.radius_text.trim().parse::<f64>().is_ok()
+            && let Ok(Some(m)) = crate::measure_units::parse_distance(&app.map.radius_text, app.map.radius_imperial)
+        {
+            app.map.radius_text = format!("{m} m");
+        }
+        app.map.radius_imperial = imperial;
+    }
+}
+
+/// Keeps radius entry clear of the map's navigation controls and below dialogs.
+fn radius_panel(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
+    let imperial = app.ui.measurement_imperial;
+    egui::Area::new(egui::Id::unique("select_radius_entry"))
+        .fixed_pos(pos2((rect.max.x - 260.0).max(rect.min.x + 70.0), rect.min.y + 12.0))
+        .constrain_to(rect)
+        .order(egui::Order::Middle)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Radius"));
+                    ui.add(egui::TextEdit::singleline(&mut app.map.radius_text).desired_width(120.0).hint_text(if imperial {
+                        tl!("ft / mi")
+                    } else {
+                        tl!("m / km")
+                    }))
+                    .labelled_by(label.id);
+                });
+                ui.small(tl!("Approximate · click centre or drag"));
+                if let Err(error) = crate::measure_units::parse_distance(&app.map.radius_text, imperial) {
+                    ui.colored_label(crate::theme::Tokens::get(ui.ctx()).red, error);
+                }
+            });
+        });
+}
+
+/// Handles polygon/lasso gestures and typed or dragged radius selection.
+/// Clicks on the radius entry belong to its own area.
 fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect: Rect) {
     let tool = app.session.tool;
     // While a shortcut is being captured, Escape cancels the capture, not the sketch.
@@ -2717,6 +2806,28 @@ fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect
             } else if resp.double_clicked() {
                 finish_area_selection(app, ui, rect);
             }
+        }
+        return;
+    }
+    if tool == Tool::SelectRadius && resp.clicked() && !app.map.radius_text.trim().is_empty() {
+        let result = (|| {
+            let radius = crate::measure_units::parse_distance(&app.map.radius_text, app.ui.measurement_imperial)?;
+            let Some(radius) = radius else {
+                return Ok(());
+            };
+            if radius > 5_000_000.0 {
+                return Err(tl!("Radius must be at most 5,000 km (approximate).").to_string());
+            }
+            let point = resp.interact_pointer_pos().ok_or_else(invalid_selection)?;
+            let center = selection_coord(app, rect, point, &Flat::of(&app.session.map().projection))?;
+            radius_outline(app, rect, center, radius)?;
+            // The app dispatcher reports command failures; only pre-dispatch errors escape here.
+            let _ = app.run("select.byRadius", json!({"lon":center.x,"lat":center.y,"radius":radius,"mode":selection_mode(ui)}));
+            Ok(())
+        })();
+        app.map.cancel_sketch();
+        if let Err(error) = result {
+            app.session.notify(error, true);
         }
         return;
     }
@@ -2769,6 +2880,11 @@ fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect
                     _ => radius_outline(app, rect, center, radius).is_ok(),
                 };
                 if valid {
+                    app.map.radius_text = if app.ui.measurement_imperial {
+                        format!("{} ft", radius / rustgis_engine::geom::METRES_PER_FOOT)
+                    } else {
+                        format!("{radius} m")
+                    };
                     let _ =
                         app.run("select.byRadius", json!({"lon": center.x, "lat": center.y, "radius": radius, "mode": selection_mode(ui)}));
                 } else {
@@ -3045,8 +3161,10 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     }
     // Arrow keys pan; Shift+Left and Shift+Right turn the map, Shift+Up and Shift+Down tilt it
     // (as in MapLibre). With Alt or Mod held the arrows are shortcuts (Alt+Shift+arrows move the
-    // active layer in the Layers pane's outline, #836), not map moves.
-    if !ui.ctx().egui_wants_keyboard_input() {
+    // active layer in the Layers pane's outline, #836), not map moves. With the attribute table
+    // in use they move its current cell, and the map stays: held keys are read here, so the
+    // table taking the key presses wouldn't stop them.
+    if !ui.ctx().egui_wants_keyboard_input() && crate::inuse::pane(app) != crate::inuse::Pane::Table {
         let (mut dx, mut dy, mut turn, mut tilt) = (0.0, 0.0, 0.0, 0.0);
         ui.input(|i| {
             if i.modifiers.alt || i.modifiers.command {
@@ -3841,8 +3959,9 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
             let cam = app.session.map().camera;
             let key = [c.x, c.y, cam.center.x + cam.center.y * 1e-3, cam.res, app.session.revision as f64];
             match (&app.map.vertex_drag, &app.map.snap) {
-                // A dragged vertex has snapped already (leaving its own feature out).
-                (Some(d), _) => d.snapped.then_some(d.at),
+                // A dragged vertex has snapped already (leaving its own feature out), in view
+                // coordinates.
+                (Some(d), _) => d.snapped_lonlat,
                 (None, Some((k, at))) if *k == key => *at,
                 _ => {
                     // Asked directly, not as a command: commands mark the map changed.
@@ -4004,7 +4123,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
             Some("Click vertices · click the start or double-click to select · Shift adds · Ctrl/Cmd removes · Esc cancels")
         }
         Tool::SelectLasso => Some("Drag an area · release to select · Shift adds · Ctrl/Cmd removes · Esc cancels"),
-        Tool::SelectRadius => Some("Drag from the centre · release to select · Shift adds · Ctrl/Cmd removes · Esc cancels"),
+        Tool::SelectRadius => Some("Type a radius and click the centre, or drag · Shift adds · Ctrl/Cmd removes · Esc cancels"),
         Tool::EditVertices if app.map.vertex.is_some() => {
             Some("Drag a vertex to move it · click an edge to add one · Delete removes the chosen vertex")
         }
@@ -4062,7 +4181,15 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
         p.rect_filled(r, CornerRadius::same(3), t.ribbon.gamma_multiply(0.75));
         p.galley(r.min + vec2(5.0, 2.0), g, t.text_dim);
     }
-    // Navigation buttons (zoom in/out/full) in the top-right corner.
+    // Navigation buttons (zoom in/out/full) in the top-right corner. A shell with its own
+    // interface has none: a finger pinches to zoom, and the shell offers Full Extent.
+    if app.chrome.is_none() {
+        navigation(app, ui, p, rect, t);
+    }
+}
+
+/// The map's Zoom In, Zoom Out and Full Extent buttons, in the top-right corner of `rect`.
+fn navigation(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t: &Tokens) {
     let mut y = rect.min.y + 12.0;
     for (icon, id, tip) in
         [("zoom_in", "map.zoomIn", "Zoom in"), ("zoom_out", "map.zoomOut", "Zoom out"), ("zoom_full", "map.zoomFull", "Full extent")]
@@ -4413,6 +4540,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
+    let mut drawn = None;
     egui::Area::new(egui::Id::unique(("identify_popup", key))).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         let frame = egui::Frame::NONE
             .fill(t.menu)
@@ -4598,7 +4726,12 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             new_limit = Some(vec2(limit.x + d.x, r.height() + d.y).clamp(vec2(240.0, 120.0), space));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
+        drawn = Some((ui.layer_id(), r));
     });
+    // The pop-up is the map's: a press in it leaves the layer list, as one on the map does.
+    if let Some((layer, r)) = drawn {
+        app.ui.in_use.drawn(crate::inuse::Pane::View, layer, r);
+    }
     if let Some(l) = new_limit {
         ui.ctx().data_mut(|d| d.insert_temp(limit_id, l));
     }
@@ -4777,6 +4910,7 @@ fn next_view_tab(ui: &mut Ui, w: f32) -> Rect {
 /// is always in sight.
 fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    app.ui.in_use.drawn(crate::inuse::Pane::Tabs, ui.layer_id(), r);
     ui.painter().rect_filled(r, 0.0, t.tab_strip);
     ui.painter().line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.border));
     // The tabs take the strip but the New Map button's room and the gaps around it.
@@ -4803,12 +4937,13 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let area = egui::ScrollArea::horizontal().id_salt("view_tabs").max_width(room);
     let tips = [tl!("Scroll the map tabs left"), tl!("Scroll the map tabs right")];
     let mut close = None;
-    crate::ribbon::arrow_scroll_area(&mut tabs_ui, t, "view_tabs", area, tips, |ui| {
+    let strip_area = crate::ribbon::arrow_scroll_area(&mut tabs_ui, t, "view_tabs", area, tips, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
             close = view_tab_row(app, ui, t, follow);
         });
     });
+    crate::widgets::yield_touch_drag(ui.ctx(), strip_area);
     // Right after the tabs, or at the strip's right edge once they scroll.
     let x = tabs_ui.min_rect().max.x + 2.0;
     let pr = Rect::from_min_size(pos2(x + 2.0, r.min.y + 6.0), vec2(NEW_TAB_W, 20.0));
@@ -4836,7 +4971,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     let mut map_tabs = Vec::with_capacity(names.len());
     for (i, n) in names.iter().enumerate() {
         let tr = next_view_tab(ui, view_tab_w(ui, n));
-        let resp = ui.interact(tr, egui::Id::unique(("maptab", i)), Sense::click_and_drag());
+        let resp = ui.interact(tr, egui::Id::unique(("maptab", i)), crate::widgets::reorder_sense(ui, true));
         // Painted, so named for screen readers (and tests).
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
         let dragging = drag_tab(ui, &resp, false, n);
@@ -4887,7 +5022,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     let mut layout_tabs = Vec::with_capacity(layouts.len());
     for (i, n) in layouts.iter().enumerate() {
         let tr = next_view_tab(ui, view_tab_w(ui, n));
-        let resp = ui.interact(tr, egui::Id::unique(("layouttab", i)), Sense::click_and_drag());
+        let resp = ui.interact(tr, egui::Id::unique(("layouttab", i)), crate::widgets::reorder_sense(ui, true));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
         let dragging = drag_tab(ui, &resp, true, n);
         layout_tabs.push(tr);
@@ -4990,10 +5125,29 @@ struct DraggedTab {
 /// Starts dragging the map or layout tab or row `name` when `resp` starts a drag; whether that one
 /// is being dragged.
 pub(crate) fn drag_tab(ui: &Ui, resp: &egui::Response, layout: bool, name: &str) -> bool {
-    if resp.drag_started_by(egui::PointerButton::Primary) {
+    if crate::widgets::reorder_drag(ui, resp, true) {
         egui::DragAndDrop::set_payload(ui.ctx(), DraggedTab { layout, name: name.to_string() });
     }
     egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()).is_some_and(|d| d.layout == layout && d.name == name)
+}
+
+/// While an item is dragged over a list that scrolls (the view tabs, the Browser or the Layers
+/// pane), scrolls the list `ui` is in when the `pointer` is near its edge along the axis
+/// (`vertical`, else horizontal), faster the closer it is, and asks for a frame to go on (#2957).
+/// `view` is the list's visible rectangle: a `pointer` outside it scrolls nothing.
+pub(crate) fn edge_scroll(ui: &Ui, view: Rect, pointer: egui::Pos2, vertical: bool) {
+    if !view.contains(pointer) {
+        return;
+    }
+    let a = usize::from(vertical);
+    let edge = 28.0;
+    let push = ((view.min[a] + edge - pointer[a]).max(0.0) - (pointer[a] - (view.max[a] - edge)).max(0.0)) / edge;
+    if push != 0.0 {
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        let step = push * 600.0 * dt;
+        ui.scroll_with_delta_animation(if vertical { vec2(0.0, step) } else { vec2(step, 0.0) }, egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
 }
 
 /// While a map or layout tab is dragged over the strip, or its row over the Browser's list
@@ -5009,14 +5163,7 @@ pub(crate) fn tab_drop(app: &mut RustGisApp, ui: &Ui, t: &Tokens, tabs: &[Rect],
     let Some(pointer) = ui.ctx().pointer_interact_pos().filter(|p| view.contains(*p)) else { return };
     // Along the row (x) or the list (y).
     let a = usize::from(vertical);
-    let edge = 28.0;
-    let push = ((view.min[a] + edge - pointer[a]).max(0.0) - (pointer[a] - (view.max[a] - edge)).max(0.0)) / edge;
-    if push != 0.0 {
-        let dt = ui.input(|i| i.stable_dt).min(0.1);
-        let step = push * 600.0 * dt;
-        ui.scroll_with_delta_animation(if vertical { vec2(0.0, step) } else { vec2(step, 0.0) }, egui::style::ScrollAnimation::none());
-        ui.ctx().request_repaint();
-    }
+    edge_scroll(ui, view, pointer, vertical);
     let (Some(from), Some(first), Some(last)) = (names.iter().position(|n| *n == dragged.name), tabs.first(), tabs.last()) else {
         return;
     };
@@ -5753,6 +5900,8 @@ mod tests {
             rock: None,
             ambient: None,
             balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
         };
         let set = |map: &mut Map, shadow: f64, visible: bool| {
             let l = map.layer_mut(id).unwrap();
@@ -6490,6 +6639,110 @@ mod tests {
         }
     }
 
+    /// Map-only relay captures hide the editor; ordinary and later frames retain it.
+    /// Set the capture flag after logic, as the relay does, without opening a listener.
+    #[test]
+    fn radius_entry_respects_map_only_capture() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_ui_state(
+            |ui, (app, hide): &mut (RustGisApp, bool)| {
+                app.logic(ui.ctx());
+                app.map.hide_overlays = *hide;
+                app.ui(ui);
+            },
+            (app, false),
+        );
+        h.run();
+        assert!(h.query_by_label("Radius").is_some());
+        h.state_mut().0.map.radius_text = "1000".into();
+        h.state_mut().0.ui.measurement_imperial = true;
+        h.state_mut().1 = true;
+        h.run();
+        assert!(h.query_by_label("Radius").is_none(), "map-only snapshots hide the radius editor");
+        assert_eq!(
+            crate::measure_units::parse_distance(&h.state().0.map.radius_text, true).unwrap(),
+            Some(1000.0),
+            "hidden controls preserve the entered physical distance"
+        );
+        h.state_mut().1 = false;
+        h.run();
+        assert!(h.query_by_label("Radius").is_some(), "normal selection keeps its editor");
+    }
+
+    /// A command refused after UI validation is reported once by the app dispatcher.
+    #[test]
+    fn typed_radius_command_failure_is_reported_once() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().map.radius_text = "1 km".into();
+        h.state_mut().session.registry.commands.retain(|c| c.id != "select.byRadius");
+        let mark = h.state().session.notice_mark();
+        selection_click(&mut h, [0.5, 0.5]);
+        let errors: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).collect();
+        assert_eq!(errors.len(), 1, "a command refusal must produce one error notice");
+        assert!(errors[0].text.contains("select.byRadius"), "the notice names the refused command");
+        assert!(selection_rows(&h).is_empty());
+    }
+
+    /// A circle near a local projection's boundary has valid extrema but an invalid arc.
+    #[test]
+    fn typed_radius_rejects_the_same_projection_boundary_as_drag() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().run("select.rows", json!({"layer":"Points", "rows":[0]})).unwrap();
+        h.state_mut().run("map.projection", json!({"type":"local:0,45"})).unwrap();
+        h.state_mut().run("map.zoomToExtent", json!({"extent":[4,-61,6,-59]})).unwrap();
+        h.run();
+        let center = Coord::new(5.0, -60.0);
+        let rect = h.state().map.view_rect.unwrap().0;
+        assert!(validate_radius(h.state(), center, 2_250_000.0).is_ok(), "four extrema alone miss the projection boundary crossing");
+        assert!(radius_outline(h.state(), rect, center, 2_250_000.0).is_err(), "dragging rejects the sampled arc");
+        h.state_mut().map.radius_text = "2250 km".into();
+        let mark = h.state().session.notice_mark();
+        selection_click(&mut h, [5.0, -60.0]);
+        let errors: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).collect();
+        assert_eq!(errors.len(), 1, "typed circles must reject the same unsupported arc as a drag");
+        assert_eq!(errors[0].text, invalid_selection());
+        assert_eq!(selection_rows(&h), vec![0], "invalid input preserves selection");
+    }
+
+    /// Typed distances reach the real map handler in metres, preserve fractional values,
+    /// and obey the same add/remove modifiers as dragged radii.
+    #[test]
+    fn selection_tools_typed_radius_clicks_and_validation() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.run();
+        h.get_by_label("Radius").click();
+        h.run();
+        h.event(egui::Event::Text("120.125 km".into()));
+        h.step();
+        selection_click(&mut h, [0.5, 0.5]);
+        assert_eq!(selection_rows(&h), vec![0]);
+        assert_eq!(crate::measure_units::parse_distance(&h.state().map.radius_text, false).unwrap(), Some(120125.0));
+        let at = selection_screen(&h, [2.5, 0.5]);
+        let add = egui::Modifiers { shift: true, ..egui::Modifiers::NONE };
+        selection_pointer(&mut h, at, Some(true), add);
+        selection_pointer(&mut h, at, Some(false), add);
+        assert_eq!(selection_rows(&h), vec![0, 2]);
+        let remove = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+        selection_pointer(&mut h, at, Some(true), remove);
+        selection_pointer(&mut h, at, Some(false), remove);
+        assert_eq!(selection_rows(&h), vec![0]);
+        h.state_mut().map.radius_text = "NaN".into();
+        let mark = h.state().session.notice_mark();
+        selection_click(&mut h, [2., 2.]);
+        assert_eq!(selection_rows(&h), vec![0]);
+        assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error && n.text.contains("positive distance")).count(), 1);
+        h.state_mut().map.radius_text = "1000".into();
+        h.state_mut().ui.measurement_imperial = true;
+        h.step();
+        assert_eq!(crate::measure_units::parse_distance(&h.state().map.radius_text, true).unwrap(), Some(1000.0));
+    }
+
     #[test]
     fn selection_tools_radius_release_metric_and_plain_clicks() {
         let mut h = selection_harness();
@@ -6510,7 +6763,9 @@ mod tests {
             assert_eq!(selection_rows(&h), vec![0]);
             assert_eq!(h.state().session.tool, Tool::SelectRadius);
             assert!(h.state().map.radius_preview.is_none());
+            assert!(crate::measure_units::parse_distance(&h.state().map.radius_text, false).unwrap().is_some());
         }
+        h.state_mut().map.radius_text.clear();
         for tool in ["selectLasso", "selectRadius"] {
             h.state_mut().run("tool.set", json!({"tool": tool})).unwrap();
             selection_click(&mut h, [2., 2.]);
