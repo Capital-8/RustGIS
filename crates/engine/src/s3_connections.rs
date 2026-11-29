@@ -162,11 +162,11 @@ impl Group {
 }
 
 /// Settles the S3 sources of the project: see the module's text. Called when a project opens
-/// and when maps or layers are imported, never from a frame.
+/// and when maps or layers are imported, never from a frame. Under a scope that may not use saved
+/// logins by itself (a peer's text, a plugin, an imported item), no source is bound: a bucket a
+/// saved connection could read waits for the user's choice ([`PendingS3`]), with a notice.
 pub(crate) fn resolve_project_s3(s: &mut Session) {
-    if !s.policy_allows_reserved() {
-        return;
-    }
+    let may_bind = s.policy_allows_reserved();
     let mut groups: Vec<Group> = Vec::new();
     for a in s.project.addresses_mut() {
         if let Some(u) = unresolved(a)
@@ -182,7 +182,7 @@ pub(crate) fn resolve_project_s3(s: &mut Session) {
         if let Some(existing) = s.s3_pending.iter().find(|p| p.endpoint == g.endpoint && p.bucket == g.bucket && p.candidates == candidates)
         {
             pending.push(existing.clone());
-        } else if let Some(p) = settle(s, g) {
+        } else if let Some(p) = settle(s, g, may_bind) {
             pending.push(p);
         }
     }
@@ -190,7 +190,8 @@ pub(crate) fn resolve_project_s3(s: &mut Session) {
 }
 
 /// What `g`'s sources do now: bound to its one candidate, kept for a choice, or as they were.
-fn settle(s: &mut Session, g: &Group) -> Option<PendingS3> {
+/// `may_bind` false keeps any candidate for the user's choice instead of binding it.
+fn settle(s: &mut Session, g: &Group, may_bind: bool) -> Option<PendingS3> {
     let candidates: Vec<Connection> = s.connections.connections.iter().filter(|c| matches(c, &g.endpoint, &g.bucket)).cloned().collect();
     let at = match g.endpoint.as_deref() {
         Some(e) if !e.is_empty() => format!(" at {e}"),
@@ -212,27 +213,36 @@ fn settle(s: &mut Session, g: &Group) -> Option<PendingS3> {
             }
             None
         }
-        [c] if c.options.get("buckets").is_some_and(|scope| scope.split(',').any(|b| b.trim() == g.bucket)) => match bind_group(s, g, c) {
-            Ok(_) => None,
-            Err(e) => {
-                // Kept blocked, naming the one connection that could read it (an older project's
-                // address now names its endpoint).
-                let endpoint = endpoint_of(c).unwrap_or_default();
-                block(s, g);
-                let source = rewrite(s, g, &endpoint, "").into_iter().next()?;
-                s.notify(
-                    format!("Log in to the saved S3 connection '{}' to open the sources that read the bucket '{}': {e}", c.name, g.bucket),
-                    false,
-                );
-                Some(PendingS3 { source, endpoint: Some(endpoint), bucket: g.bucket.clone(), candidates: vec![c.id.clone()] })
+        [c] if may_bind && c.options.get("buckets").is_some_and(|scope| scope.split(',').any(|b| b.trim() == g.bucket)) => {
+            match bind_group(s, g, c) {
+                Ok(_) => None,
+                Err(e) => {
+                    // Kept blocked, naming the one connection that could read it (an older project's
+                    // address now names its endpoint).
+                    let endpoint = endpoint_of(c).unwrap_or_default();
+                    block(s, g);
+                    let source = rewrite(s, g, &endpoint, "").into_iter().next()?;
+                    s.notify(
+                        format!(
+                            "Log in to the saved S3 connection '{}' to open the sources that read the bucket '{}': {e}",
+                            c.name, g.bucket
+                        ),
+                        false,
+                    );
+                    Some(PendingS3 { source, endpoint: Some(endpoint), bucket: g.bucket.clone(), candidates: vec![c.id.clone()] })
+                }
             }
-        },
+        }
         many => {
             let endpoint = g.endpoint.clone().unwrap_or_default();
             let binding = if g.endpoint.is_none() { s3_address::LEGACY } else { "" };
             block(s, g);
             let source = rewrite(s, g, &endpoint, binding).into_iter().next()?;
             let notice = match many {
+                _ if !may_bind => format!(
+                    "Saved S3 connections could read the bucket '{}'{at}, but this project wasn't opened by you: choose which one reads its sources (Data Sources › Choose S3 connection…); nothing is read until you do",
+                    g.bucket
+                ),
                 [only] => format!(
                     "The saved S3 connection '{}' could read the bucket '{}'{at}, but it does not list that bucket: confirm it under Data Sources › Choose S3 connection…; nothing is read until you do",
                     only.name, g.bucket

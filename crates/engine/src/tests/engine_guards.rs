@@ -308,13 +308,22 @@ fn non_reserved_scopes_do_not_auto_resolve_saved_keychain_logins() {
     s.run_scoped(agent.clone(), &Call::command("layer.addLayerFile", json!({"text": s3_lyr_text}))).unwrap();
     assert_eq!(store.loads(), loads_before, "non-reserved scope must not load saved S3 credentials");
     assert!(s.s3_binding(&s3_id).is_none(), "non-reserved scope must not bind saved S3 credentials");
+    // The bucket waits for the user's choice instead, and says so.
+    assert!(
+        s.s3_pending.iter().any(|p| p.bucket == "guarded-bucket" && p.candidates == vec![s3_id.clone()]),
+        "non-reserved scope must leave the bucket for the user's choice: {:?}",
+        s.s3_pending
+    );
+    assert!(s.notices_since(0).iter().any(|n| n.text.contains("guarded-bucket") && n.text.contains("Choose S3 connection")));
 
     s.run_scoped(agent, &Call::command("layer.addLayerFile", json!({"text": pg_lyr_text}))).unwrap();
     assert_eq!(store.loads(), loads_before, "non-reserved scope must not load saved DB credentials");
     let (_, pg_key) = crate::connections::database_key(pg_addr).unwrap();
     assert!(s.database_logins.activations().iter().all(|(k, _)| k != &pg_key), "DB credentials must not activate");
 
-    // Sanity check: User scope does consult the saved credential store on both S3 and DB resolution.
+    // Sanity check: User scope does consult the saved credential store on both S3 and DB resolution
+    // (as when the project opens again, with no choice pending).
+    s.s3_pending.clear();
     crate::s3_connections::resolve_project_s3(&mut s);
     let loads_after_s3 = store.loads();
     assert!(loads_after_s3 > loads_before, "user scope should resolve saved S3 credentials");
