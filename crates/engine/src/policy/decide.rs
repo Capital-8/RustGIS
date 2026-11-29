@@ -195,7 +195,9 @@ fn refusal(s: &Session, k: &Kind, n: &Node) -> String {
 
 /// Direct database and SQL commands are excluded from plugins even when a plugin holds `files`
 /// and `network` permissions: they can use the user's live PostGIS session, reach local database
-/// hosts outside HTTP address checks, or run DuckDB SQL.
+/// hosts outside HTTP address checks, or run DuckDB SQL. A DuckDB or GeoPackage file's tables
+/// added with `layer.addData` stay a file read under `files`: that path runs no SQL the caller
+/// writes, reaches no host and uses no saved session.
 fn is_plugin_blocked_database_command(id: &str) -> bool {
     matches!(
         id,

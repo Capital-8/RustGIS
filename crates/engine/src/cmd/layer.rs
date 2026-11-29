@@ -6573,7 +6573,12 @@ fn window_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>) -> 
         Some(v) => Some(v.as_f64().filter(|c| c.is_finite() && *c > 0.0).ok_or_else(|| named("cellSize is a size above 0".into()))?),
     };
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(String::from);
-    Ok(WindowAsked { url: url.to_string(), bbox, cell, name, bands: None, auto_cell: false, rows: None })
+    // Read without a saved login or implicit credentials when asked: here, so a window the app
+    // reads off the frame (a plugin's, queued with `"anonymous": true`) is as anonymous as one read
+    // while the command runs.
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let url = crate::service_logins::fetch_url(anonymous, url);
+    Ok(WindowAsked { url, bbox, cell, name, bands: None, auto_cell: false, rows: None })
 }
 
 /// A window the app reads off the frame: `p`, a `layer.addUrl` with `"bbox"` and its address bound
@@ -6603,10 +6608,7 @@ pub fn window_asked_in(s: &Session, p: &Value, seen: Option<[f64; 4]>) -> Result
 /// `layer.addUrl` with `"bbox"`, for those that wait: read here and added.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_cog_window(s: &mut Session, p: &Value, url: &str) -> CmdResult {
-    let mut asked = window_settled(s, p, url, None)?;
-    if s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true) {
-        asked.url = crate::service_logins::fetch_url(true, &asked.url);
-    }
+    let asked = window_settled(s, p, url, None)?;
     let read = read_cog_window(&asked)?;
     add_window(s, p, read)
 }
@@ -6641,13 +6643,15 @@ pub(crate) fn finer_than_file(cell: Option<f64>, fits: bool, auto: bool) -> Opti
 pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::AtomicBool) -> Result<WindowRaster, String> {
     use crate::render::rustgis_tiles::cog;
     use rustgis_data::raster::cog::Level;
-    let url = asked.url.as_str();
+    // The address fetched (wrapped when read anonymously, [`window_settled`]) and the one said.
+    let fetch = asked.url.as_str();
+    let url = crate::render::rustgis_tiles::s3::split_anonymous(fetch).0;
     let named = |e: String| crate::sources::message_with_address(url, &e);
     let [west, south, east, north] = asked.bbox;
     let cell = asked.cell;
     // The five minutes count from the header's read.
     let started = std::time::Instant::now();
-    let info = cog::info_until(url, stop).map_err(named)?;
+    let info = cog::info_until(fetch, stop).map_err(named)?;
     let layout = &info.layout;
     let (pw, ph) = (layout.transform.pixel_width, layout.transform.pixel_height);
     if !(pw.is_finite() && ph.is_finite() && pw != 0.0 && ph != 0.0) {
@@ -6817,7 +6821,7 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
         band_in_time(batch.first().copied().unwrap_or(0), count, started.elapsed(), WINDOW_WAIT).map_err(named)?;
         let wait = batch_wait(batch.len(), started.elapsed());
         for (values, changed, past) in
-            cog::read_bands_counted_blocking(&info, url, level, batch, (c0, c1), (r0, r1), wait, stop).map_err(named)?
+            cog::read_bands_counted_blocking(&info, fetch, level, batch, (c0, c1), (r0, r1), wait, stop).map_err(named)?
         {
             bands.push(values);
             rounded.push(changed);
@@ -6896,9 +6900,10 @@ pub fn read_cog_window_until(asked: &WindowAsked, stop: &std::sync::atomic::Atom
     if let Some(rows) = &asked.rows {
         return read_grib_rows_until(asked, rows, stop);
     }
-    let named = |e: String| crate::sources::message_with_address(&asked.url, &e);
+    let shown = crate::render::rustgis_tiles::s3::split_anonymous(&asked.url).0;
+    let named = |e: String| crate::sources::message_with_address(shown, &e);
     let WindowRaster { raster: r, read, finer, edges, columns, rows, level, cell_size } = read_window_raster(asked, stop)?;
-    let name = asked.name.clone().unwrap_or_else(|| cog_name(&asked.url));
+    let name = asked.name.clone().unwrap_or_else(|| cog_name(shown));
     // Kept in the project as a GeoTIFF of the window: a cloud-optimised one, which keeps a colour
     // table; one it can't write (a palette with no index left for no-data) is kept plain, and said so.
     // Neither writes more bands than colour (or grey and alpha) takes: the others are said.

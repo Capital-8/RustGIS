@@ -1028,6 +1028,27 @@ fn anonymous_reads_suppress_implicit_s3_and_sign_in_credentials() {
         }
     }
 
+    // 3b3. A cloud-optimised GeoTIFF's window the app reads off the frame (a plugin's command,
+    // queued with `"anonymous": true`): signed without the flag, not with it.
+    {
+        let window = |anonymous: bool| {
+            let p = json!({"url": format!("{base}/priv-bkt-anon/window-{anonymous}.tif"), "bbox": [0.0, 0.0, 1.0, 1.0], "anonymous": anonymous});
+            let asked = crate::cmd::layer::window_asked(&s, &p).unwrap();
+            let _ = crate::cmd::layer::read_cog_window(&asked);
+            std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()))
+        };
+        let signed = window(false);
+        assert!(signed.iter().any(|r| r.contains("AKIA_SYNTH_ANON")), "a window read should be signed by default: {signed:?}");
+        let queued = window(true);
+        assert!(!queued.is_empty(), "the anonymous window read should issue a request");
+        for r in &queued {
+            assert!(
+                !r.contains("AKIA_SYNTH_ANON") && !r.to_ascii_lowercase().contains("authorization:"),
+                "a queued anonymous window read signed with S3 credentials: {r}"
+            );
+        }
+    }
+
     // 3c. Non-in-place anonymous S3 raster reload must pass rustgis-anonymous: to fetch_whole
     // so s3::prepare never signs with an active S3 connection.
     {
