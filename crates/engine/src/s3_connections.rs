@@ -176,6 +176,7 @@ pub(crate) fn resolve_project_s3(s: &mut Session) {
         }
     }
     let mut pending = Vec::new();
+    let mut waiting = 0usize;
     for g in &groups {
         let candidates: Vec<String> =
             s.connections.connections.iter().filter(|c| matches(c, &g.endpoint, &g.bucket)).map(|c| c.id.clone()).collect();
@@ -183,10 +184,20 @@ pub(crate) fn resolve_project_s3(s: &mut Session) {
         {
             pending.push(existing.clone());
         } else if let Some(p) = settle(s, g, may_bind) {
+            // Without binding, a new pending choice is said once for them all, below.
+            waiting += usize::from(!may_bind);
             pending.push(p);
         }
     }
     s.s3_pending = pending;
+    if waiting > 0 {
+        s.notify(
+            format!(
+                "{waiting} S3 bucket(s) that saved connections could read came from a project you didn't open yourself: choose which connection reads each (Data Sources › Choose S3 connection…); nothing is read until you do"
+            ),
+            false,
+        );
+    }
 }
 
 /// What `g`'s sources do now: bound to its one candidate, kept for a choice, or as they were.
@@ -239,10 +250,8 @@ fn settle(s: &mut Session, g: &Group, may_bind: bool) -> Option<PendingS3> {
             block(s, g);
             let source = rewrite(s, g, &endpoint, binding).into_iter().next()?;
             let notice = match many {
-                _ if !may_bind => format!(
-                    "Saved S3 connections could read the bucket '{}'{at}, but this project wasn't opened by you: choose which one reads its sources (Data Sources › Choose S3 connection…); nothing is read until you do",
-                    g.bucket
-                ),
+                // Said once for every such bucket by the caller.
+                _ if !may_bind => String::new(),
                 [only] => format!(
                     "The saved S3 connection '{}' could read the bucket '{}'{at}, but it does not list that bucket: confirm it under Data Sources › Choose S3 connection…; nothing is read until you do",
                     only.name, g.bucket
@@ -253,7 +262,9 @@ fn settle(s: &mut Session, g: &Group, may_bind: bool) -> Option<PendingS3> {
                     g.bucket
                 ),
             };
-            s.notify(notice, false);
+            if !notice.is_empty() {
+                s.notify(notice, false);
+            }
             Some(PendingS3 {
                 source,
                 endpoint: g.endpoint.clone(),

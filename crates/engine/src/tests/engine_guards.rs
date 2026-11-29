@@ -2,7 +2,7 @@
 //! feature-limit guards in `rustgis-engine`.
 
 use super::*;
-use crate::policy::{AgentAccess, Call, Effects, Outcome, Pending, Revocation, Scope};
+use crate::policy::{AgentAccess, Call, Effects, Outcome, Revocation, Scope};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -21,14 +21,6 @@ fn assistant_scope(id: u64) -> Scope {
 
 fn agent_scope(access: AgentAccess, label: &str) -> Scope {
     Scope::agent(access, false, label, None, Arc::new(Live(AtomicBool::new(true))))
-}
-
-fn pending(s: &Session, scope: &Scope, call: &Call) -> Pending {
-    match s.review(scope, call) {
-        Outcome::NeedsApproval(p) => p,
-        Outcome::Refused(e) => panic!("refused instead of a review: {e}"),
-        Outcome::Allowed => panic!("expected approval requirement"),
-    }
 }
 
 /// A counting secret store for verifying that non-reserved scopes never read saved credentials.
@@ -94,17 +86,19 @@ fn s3_list_by_bucket_does_not_attach_reserved_credentials_for_agent_or_assistant
     assert!(!seen.lock().unwrap().is_empty(), "user listing should reach the signed endpoint");
     seen.lock().unwrap().clear();
 
-    // Agent (Allow) scope has Network but not Reserved: must not attach the signed connection.
-    let call = Call::command("s3.list", json!({"bucket": bucket}));
+    // Agent (Allow) scope has Network but not Reserved: the listing it would send is anonymous and
+    // never goes to the signed endpoint (checked on the address, so no request leaves the test).
     let agent = agent_scope(AgentAccess::Allow, "s3-agent");
-    assert!(s.run_scoped(agent, &call).is_err(), "agent must not list through the signed session connection");
-    assert!(seen.lock().unwrap().is_empty(), "agent listing must not reach the signed endpoint");
+    let agent_url = s.with_scope(agent, |s| crate::cmd::s3::bucket_list_url(s, bucket, "", None, None)).unwrap().unwrap();
+    assert!(crate::render::rustgis_tiles::s3::split_anonymous(&agent_url).1, "agent listing must be anonymous: {agent_url}");
+    assert!(!agent_url.contains(base.as_str()), "agent listing must not go to the signed endpoint: {agent_url}");
 
     // Assistant approved for Network (not Reserved) must also not attach the signed connection.
     let assistant = assistant_scope(29001);
-    let p = pending(&s, &assistant, &call);
-    assert!(s.run_permitted(assistant.clone(), p.allow(), &call).is_err(), "assistant must not list through the signed session connection");
-    assert!(seen.lock().unwrap().is_empty(), "assistant listing must not reach the signed endpoint");
+    let asst_url = s.with_scope(assistant.clone(), |s| crate::cmd::s3::bucket_list_url(s, bucket, "", None, None)).unwrap().unwrap();
+    assert!(crate::render::rustgis_tiles::s3::split_anonymous(&asst_url).1, "assistant listing must be anonymous: {asst_url}");
+    assert!(!asst_url.contains(base.as_str()), "assistant listing must not go to the signed endpoint: {asst_url}");
+    assert!(seen.lock().unwrap().is_empty(), "no scoped listing may reach the signed endpoint");
 
     // Implicit AWS connection (no custom endpoint): non-reserved scopes must wrap the list URL as
     // anonymous so transport `s3::prepare` / `signer_for` never signs it with the implicit bucket
@@ -314,7 +308,7 @@ fn non_reserved_scopes_do_not_auto_resolve_saved_keychain_logins() {
         "non-reserved scope must leave the bucket for the user's choice: {:?}",
         s.s3_pending
     );
-    assert!(s.notices_since(0).iter().any(|n| n.text.contains("guarded-bucket") && n.text.contains("Choose S3 connection")));
+    assert!(s.notices_since(0).iter().any(|n| n.text.starts_with("1 S3 bucket(s)") && n.text.contains("Choose S3 connection")));
 
     s.run_scoped(agent, &Call::command("layer.addLayerFile", json!({"text": pg_lyr_text}))).unwrap();
     assert_eq!(store.loads(), loads_before, "non-reserved scope must not load saved DB credentials");
@@ -555,6 +549,12 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
         "webMap must emit counted limit notice: {web_notices:?}"
     );
 
+    // Rows the locator would leave out anyway (no geometry, an empty one) aren't counted as cut by
+    // the limit.
+    let places = &mut big.map_mut().layers[0].dataset;
+    for (id, geometry) in [(300_001, None), (300_002, Some(Geometry::MultiPoint(Vec::new())))] {
+        places.features.push(Feature { id, geometry, attrs: vec![AttrValue::Text("p".into())] });
+    }
     let mark = big.notice_mark();
     big.run("share.locator", &json!({"layer": "Places", "path": dir.join("big.rgisloc").display().to_string()})).unwrap();
     let loc_notices: Vec<String> = big.notices_since(mark).iter().map(|n| n.text.clone()).collect();

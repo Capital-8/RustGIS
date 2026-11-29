@@ -1112,8 +1112,8 @@ fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, limite
     let mut taken = 0usize;
     for (row, ft) in ds.features.iter().enumerate() {
         if taken >= MAX_FEATURES {
-            // Rows with no geometry were never going to be in the locator.
-            *limited = ds.features.rows().skip(row).filter(|ft| ft.geometry().is_some()).count();
+            // Rows with no geometry or an empty one were never going to be in the locator.
+            *limited = ds.features.rows().skip(row).filter(|ft| ft.geometry().is_some_and(|g| !g.extent().is_empty())).count();
             break;
         }
         let Some(g) = &ft.geometry else { continue };
