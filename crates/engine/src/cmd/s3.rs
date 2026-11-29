@@ -217,6 +217,9 @@ pub(crate) fn bucket_list_url(
     token: Option<&str>,
     named: Option<&s3::Connection>,
 ) -> Result<String, String> {
+    if named.is_some() && !s.policy_allows_reserved() {
+        return Err("listing through a named S3 connection requires user authorization".into());
+    }
     let allow_implicit = !s.web_logins.is_anonymous() && s.policy_allows_reserved();
     let conn = named.cloned().or_else(|| s3::for_bucket(bucket).filter(|c| allow_implicit || c.credentials.is_none()));
     let url = s3::list_url(bucket, prefix, token, conn.as_ref());

@@ -633,3 +633,34 @@ fn outcome_name(o: &Outcome) -> &'static str {
         Outcome::Refused(_) => "Refused",
     }
 }
+
+/// A peer's project text never logs in to a saved service connection by itself: its layers ask
+/// for the login instead, while the user's own open logs in as before.
+#[test]
+fn peer_text_asks_for_a_service_login_instead_of_using_it() {
+    let origin = "https://peer-service.example.org";
+    let mut s = Session::new(Project::default());
+    let id = s
+        .run("connection.new", &json!({"kind": "wmts", "address": format!("{origin}/wmts"), "auth": "header", "keyName": "X-Key"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.run("connection.login", &json!({"id": id, "apiKey": "peer-sentinel-1"})).unwrap();
+    let mut p = Project::default();
+    let mut t = rustgis_map::TileLayer::new("Secured", rustgis_map::TileKind::Raster, format!("{origin}/tiles/{{z}}/{{x}}/{{y}}.png"));
+    t.connection = id.clone();
+    p.map_mut().tiles.push(t);
+    let text = serde_json::to_string(&p).unwrap();
+    let header = |s: &Session| {
+        s.map().tiles.first().and_then(|t| crate::render::rustgis_tiles::logins::apply(&t.url).ok().flatten()).and_then(|a| a.header)
+    };
+
+    s.open_peer_text(crate::Peer::Embedder, &text).unwrap();
+    assert!(header(&s).is_none(), "peer text must not carry the saved service login");
+    let requests = s.run("connection.list", &Value::Null).unwrap()["loginRequests"].clone();
+    assert_eq!(requests[0]["reason"], "password", "the layer asks for the login: {requests}");
+
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!(header(&s).map(|(_, v)| v).as_deref(), Some("peer-sentinel-1"), "the user's own open logs in");
+}

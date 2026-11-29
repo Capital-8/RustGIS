@@ -1085,6 +1085,17 @@ fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced, limited: &mut 
     parts.zip()
 }
 
+/// Whether `g` has no coordinates at all (an empty extent), found from its parts without reading
+/// every vertex.
+fn geometry_is_empty(g: &Geometry) -> bool {
+    match g {
+        Geometry::Point(_) => false,
+        Geometry::MultiPoint(points) => points.is_empty(),
+        Geometry::Line(parts) => parts.iter().all(Vec::is_empty),
+        Geometry::Polygon(polygons) => polygons.iter().all(|rings| rings.iter().all(Vec::is_empty)),
+    }
+}
+
 /// A locator: searchable place names and where they are.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Locator {
@@ -1112,8 +1123,9 @@ fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, limite
     let mut taken = 0usize;
     for (row, ft) in ds.features.iter().enumerate() {
         if taken >= MAX_FEATURES {
-            // Rows with no geometry or an empty one were never going to be in the locator.
-            *limited = ds.features.rows().skip(row).filter(|ft| ft.geometry().is_some_and(|g| !g.extent().is_empty())).count();
+            // Rows with no geometry or an empty one were never going to be in the locator. Told
+            // apart by their parts, not their vertices, so this pass stays cheap.
+            *limited = ds.features.rows().skip(row).filter(|ft| ft.geometry().is_some_and(|g| !geometry_is_empty(g))).count();
             break;
         }
         let Some(g) = &ft.geometry else { continue };
