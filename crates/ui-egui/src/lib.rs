@@ -7775,7 +7775,14 @@ impl RustGisApp {
         arrived.sort_by_key(|(name, _)| !replaces_project(name));
         let mut held = 0usize;
         for (name, bytes) in arrived {
-            if saveprompt::waiting(self) {
+            // A picker closed without a choice opens nothing, and still ends its request.
+            let cancelled = name.starts_with('\u{1}') && name.ends_with(':');
+            if saveprompt::waiting(self) && !cancelled {
+                // A held drawing's request ends too, so it doesn't count toward the requests
+                // still waiting for a file.
+                if let Some(id) = name.strip_prefix(DXF_PICK).and_then(|p| p.split_once(':')).and_then(|(id, _)| id.parse::<u64>().ok()) {
+                    self.ui.pending_dxf.remove(&id);
+                }
                 held += 1;
                 continue;
             }
@@ -10925,6 +10932,16 @@ mod peer_output_tests {
         let notices = h.state().session.notices_since(mark);
         assert!(notices.iter().any(|n| n.error && n.text.contains("answer about the unsaved changes")), "got: {notices:?}");
         assert!(notices.iter().any(|n| n.text.contains("2 other files weren't opened")), "got: {notices:?}");
+        // A DXF picker cancelled, and one answered, while the prompt waits: both end their
+        // requests, and only the answered one is said as held.
+        h.state_mut().ui.pending_dxf.insert(7, Value::Null);
+        h.state_mut().ui.pending_dxf.insert(8, Value::Null);
+        let mark = h.state().session.notice_mark();
+        inbox.lock().unwrap().extend([(format!("{DXF_PICK}7:"), Vec::new()), (format!("{DXF_PICK}8:plan.dxf"), b"0\nEOF\n".to_vec())]);
+        h.step();
+        assert!(h.state().ui.pending_dxf.is_empty(), "{:?}", h.state().ui.pending_dxf);
+        let notices = h.state().session.notices_since(mark);
+        assert!(notices.iter().any(|n| n.text.contains("Another file wasn't opened")), "got: {notices:?}");
         assert_eq!(h.state().session.map().layers.len(), layers, "nothing is added to the project about to be replaced");
         assert_eq!(h.state().session.map().name, "Unsaved Map");
     }
