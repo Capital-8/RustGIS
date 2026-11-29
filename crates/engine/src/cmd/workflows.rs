@@ -499,7 +499,7 @@ impl Remaps {
 }
 
 /// Says `notes` when the result is added.
-fn notices(notes: Vec<String>) -> Then {
+pub(crate) fn notices(notes: Vec<String>) -> Then {
     Box::new(move |s, _| {
         for note in notes {
             s.notify(note, false);

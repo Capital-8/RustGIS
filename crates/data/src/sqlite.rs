@@ -126,38 +126,24 @@ impl<B: AsRef<[u8]>> Db<B> {
             match kind {
                 // An interior table page: child pointers, then the right-most child.
                 0x05 => {
-                    let mut used = hdr.saturating_add(12).saturating_add(2usize.saturating_mul(cells));
-                    if used > self.usable {
-                        return Err(bad("overlapping cells"));
-                    }
+                    let offsets = self.cell_offsets(page, hdr + 12, cells, interior_table_span)?;
                     let mut children = Vec::with_capacity(cells + 1);
-                    for i in 0..cells {
-                        let at = be16(page, hdr + 12 + 2 * i).ok_or_else(|| bad("cell pointer"))?;
-                        let child = be32(page, at).ok_or_else(|| bad("interior cell"))?;
-                        let (_, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
-                        used = used.saturating_add(a - at);
-                        if used > self.usable {
-                            return Err(bad("overlapping cells"));
-                        }
-                        children.push(child);
+                    for at in offsets {
+                        children.push(be32(page, at).ok_or_else(|| bad("interior cell"))?);
                     }
                     children.push(be32(page, hdr + 8).ok_or_else(|| bad("page header"))?);
                     stack.extend(children.into_iter().rev());
                 }
                 // A leaf table page: (payload size, rowid, payload) cells.
                 0x0d => {
-                    let mut used = hdr.saturating_add(8).saturating_add(2usize.saturating_mul(cells));
-                    if used > self.usable {
-                        return Err(bad("overlapping cells"));
-                    }
-                    for i in 0..cells {
-                        let at = be16(page, hdr + 8 + 2 * i).ok_or_else(|| bad("cell pointer"))?;
+                    let offsets = self.cell_offsets(page, hdr + 8, cells, |page, at| {
+                        let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
+                        let (_, a) = varint(page, a).ok_or_else(|| bad("leaf cell"))?;
+                        self.cell_local_span(a - at, size, self.usable - 35)
+                    })?;
+                    for at in offsets {
                         let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
                         let (rowid, a) = varint(page, a).ok_or_else(|| bad("leaf cell"))?;
-                        used = used.saturating_add(self.cell_local_span(a - at, size, self.usable - 35)?);
-                        if used > self.usable {
-                            return Err(bad("overlapping cells"));
-                        }
                         let payload = self.payload_seen(page, a, size, &mut seen)?;
                         if f(rowid as i64, record(&payload)?).is_break() {
                             return Ok(());
@@ -203,19 +189,15 @@ impl<B: AsRef<[u8]>> Db<B> {
                 // An interior index page: (left child, payload size, payload) cells, then the
                 // right-most child. Each cell's entry comes after its left child's.
                 0x02 => {
-                    let mut used = hdr.saturating_add(12).saturating_add(2usize.saturating_mul(cells));
-                    if used > self.usable {
-                        return Err(bad("overlapping cells"));
-                    }
+                    let offsets = self.cell_offsets(page, hdr + 12, cells, |page, at| {
+                        be32(page, at).ok_or_else(|| bad("interior cell"))?;
+                        let (size, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
+                        self.cell_local_span(a - at, size, max_local)
+                    })?;
                     let mut steps = Vec::with_capacity(2 * cells + 1);
-                    for i in 0..cells {
-                        let at = be16(page, hdr + 12 + 2 * i).ok_or_else(|| bad("cell pointer"))?;
+                    for at in offsets {
                         let child = be32(page, at).ok_or_else(|| bad("interior cell"))?;
                         let (size, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
-                        used = used.saturating_add(self.cell_local_span(a - at, size, max_local)?);
-                        if used > self.usable {
-                            return Err(bad("overlapping cells"));
-                        }
                         steps.push(Step::Page(child));
                         steps.push(Step::Entry(self.payload_with(page, a, size, max_local, Some(&mut seen))?));
                     }
@@ -224,17 +206,12 @@ impl<B: AsRef<[u8]>> Db<B> {
                 }
                 // A leaf index page: (payload size, payload) cells.
                 0x0a => {
-                    let mut used = hdr.saturating_add(8).saturating_add(2usize.saturating_mul(cells));
-                    if used > self.usable {
-                        return Err(bad("overlapping cells"));
-                    }
-                    for i in 0..cells {
-                        let at = be16(page, hdr + 8 + 2 * i).ok_or_else(|| bad("cell pointer"))?;
+                    let offsets = self.cell_offsets(page, hdr + 8, cells, |page, at| {
                         let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
-                        used = used.saturating_add(self.cell_local_span(a - at, size, max_local)?);
-                        if used > self.usable {
-                            return Err(bad("overlapping cells"));
-                        }
+                        self.cell_local_span(a - at, size, max_local)
+                    })?;
+                    for at in offsets {
+                        let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
                         let payload = self.payload_with(page, a, size, max_local, Some(&mut seen))?;
                         if f(record(&payload)?).is_break() {
                             return Ok(());
@@ -263,19 +240,8 @@ impl<B: AsRef<[u8]>> Db<B> {
             let cells = be16(page, hdr + 3).ok_or_else(|| bad("page header"))?;
             match page.get(hdr) {
                 Some(0x05) => {
-                    let mut used = hdr.saturating_add(12).saturating_add(2usize.saturating_mul(cells));
-                    if used > self.usable {
-                        return Err(bad("overlapping cells"));
-                    }
-                    for i in 0..cells {
-                        let at = be16(page, hdr + 12 + 2 * i).ok_or_else(|| bad("cell pointer"))?;
-                        let child = be32(page, at).ok_or_else(|| bad("interior cell"))?;
-                        let (_, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
-                        used = used.saturating_add(a - at);
-                        if used > self.usable {
-                            return Err(bad("overlapping cells"));
-                        }
-                        stack.push(child);
+                    for at in self.cell_offsets(page, hdr + 12, cells, interior_table_span)? {
+                        stack.push(be32(page, at).ok_or_else(|| bad("interior cell"))?);
                     }
                     stack.push(be32(page, hdr + 8).ok_or_else(|| bad("page header"))?);
                 }
@@ -284,6 +250,39 @@ impl<B: AsRef<[u8]>> Db<B> {
             }
         }
         Ok(n_rows)
+    }
+
+    /// The offsets of a b-tree page's `cells`, whose 2-byte pointers start at `ptrs`, in pointer
+    /// order. Each cell, `span(page, at)` bytes long, must lie between the end of the pointer array
+    /// and the end of the usable page, and no two may overlap: an aliased cell would otherwise be
+    /// read, or its child followed, more than once. Checked for the whole page before any cell is
+    /// read.
+    fn cell_offsets(
+        &self,
+        page: &[u8],
+        ptrs: usize,
+        cells: usize,
+        span: impl Fn(&[u8], usize) -> Result<usize, String>,
+    ) -> Result<Vec<usize>, String> {
+        let floor = ptrs.saturating_add(2usize.saturating_mul(cells));
+        if floor > self.usable {
+            return Err(bad("overlapping cells"));
+        }
+        let mut spans = Vec::with_capacity(cells);
+        for i in 0..cells {
+            let at = be16(page, ptrs + 2 * i).ok_or_else(|| bad("cell pointer"))?;
+            let end = at.saturating_add(span(page, at)?);
+            if at < floor || end > self.usable {
+                return Err(bad("a cell outside its page's cell area"));
+            }
+            spans.push((at, end));
+        }
+        let mut sorted = spans.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| matches!(w, [a, b] if a.1 > b.0)) {
+            return Err(bad("overlapping cells"));
+        }
+        Ok(spans.into_iter().map(|(at, _)| at).collect())
     }
 
     /// How many bytes of a `size`-byte payload sit on the b-tree page itself (SQLite's rule).
@@ -421,6 +420,13 @@ impl<B: AsRef<[u8]>> Db<B> {
             f(rowid, &row)
         })
     }
+}
+
+/// The bytes an interior table cell takes: its 4-byte left child and its rowid varint.
+fn interior_table_span(page: &[u8], at: usize) -> Result<usize, String> {
+    be32(page, at).ok_or_else(|| bad("interior cell"))?;
+    let (_, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
+    Ok(a - at)
 }
 
 fn be16(b: &[u8], at: usize) -> Option<usize> {
@@ -845,6 +851,34 @@ mod tests {
         interior_table[484] = 1;
         let db = make_db(interior_table);
         assert_eq!(db.scan(2, |_, _| ControlFlow::Continue(())).unwrap_err(), bad("overlapping cells"));
+
+        // Two pointers to one small cell: the total fits on the page, but the row would be read twice.
+        let leaf = |pointers: &[u16], cells: &[(usize, [u8; 4])]| {
+            let mut page = [0u8; 512];
+            page[0] = 0x0d;
+            page[3..5].copy_from_slice(&(pointers.len() as u16).to_be_bytes());
+            for (i, p) in pointers.iter().enumerate() {
+                page[8 + 2 * i..10 + 2 * i].copy_from_slice(&p.to_be_bytes());
+            }
+            for (at, cell) in cells {
+                page[*at..*at + 4].copy_from_slice(cell);
+            }
+            make_db(page)
+        };
+        let rows = |db: &Db<Vec<u8>>| {
+            let mut n = 0;
+            db.scan(2, |_, _| {
+                n += 1;
+                ControlFlow::Continue(())
+            })
+            .map(|()| n)
+        };
+        assert_eq!(rows(&leaf(&[450, 450], &[(450, [2, 1, 2, 0])])), Err(bad("overlapping cells")));
+        // A cell inside the pointer array, and one past the usable page.
+        assert_eq!(rows(&leaf(&[450, 10], &[(450, [2, 1, 2, 0])])), Err(bad("a cell outside its page's cell area")));
+        assert_eq!(rows(&leaf(&[508], &[(508, [5, 1, 2, 0])])), Err(bad("a cell outside its page's cell area")));
+        // Distinct cells side by side are read, each once.
+        assert_eq!(rows(&leaf(&[450, 454], &[(450, [2, 1, 2, 0]), (454, [2, 2, 2, 0])])), Ok(2));
     }
 
     #[test]
