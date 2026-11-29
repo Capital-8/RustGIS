@@ -476,6 +476,8 @@ struct Remaps {
     terrain: Vec<(String, rasterops::TerrainEdges)>,
     empty: Vec<(String, f64, f64)>,
     emptied: Option<String>,
+    /// Each raster whose cells came out past the range of 32-bit floats, with how many.
+    past_f32: Vec<(String, usize)>,
 }
 
 impl Remaps {
@@ -484,6 +486,7 @@ impl Remaps {
     fn then(self) -> Then {
         let mut notes: Vec<String> = rasterops::empty_ranges_note(&self.empty).into_iter().collect();
         notes.extend(self.emptied.map(|name| format!("{name}: the remap left no cells with values")));
+        notes.extend(self.past_f32.into_iter().filter_map(|(name, n)| rasterops::past_f32_note(n).map(|note| format!("{name}: {note}"))));
         for (stage, (name, edges)) in self.terrain.into_iter().enumerate() {
             if edges.clamped > 0 || edges.filled > 0 {
                 let limit = if edges.at_most { "at most " } else { "" };
@@ -1657,9 +1660,16 @@ fn apply_function(
     match function {
         "ndvi" => {
             let (nir, red) = (p.get("nir").and_then(Value::as_u64).unwrap_or(4), p.get("red").and_then(Value::as_u64).unwrap_or(3));
-            rasterops::band_math(r, &format!("(b{nir} - b{red}) / (b{nir} + b{red})"))
+            let (cells, past) = rasterops::band_math_reported(r, &format!("(b{nir} - b{red}) / (b{nir} + b{red})"))?;
+            remaps.past_f32.push((r.name.clone(), past));
+            Ok(cells)
         }
-        "bandMath" => rasterops::band_math(r, ps(p, "expression").ok_or("expression is required (b1, b2… with + - * /)")?),
+        "bandMath" => {
+            let (cells, past) =
+                rasterops::band_math_reported(r, ps(p, "expression").ok_or("expression is required (b1, b2… with + - * /)")?)?;
+            remaps.past_f32.push((r.name.clone(), past));
+            Ok(cells)
+        }
         "remap" | "threshold" => {
             let ranges: Vec<(f64, f64, f64)> = if ps(p, "function") == Some("threshold") {
                 let v = f(p, "value").ok_or("value is required")?;
@@ -1681,6 +1691,7 @@ fn apply_function(
             };
             let remap = rasterops::remap(r, band, &ranges, b(p, "keep").unwrap_or(false))?;
             remaps.empty.extend(remap.empty.into_iter().map(|(lo, hi)| (r.name.clone(), lo, hi)));
+            remaps.past_f32.push((r.name.clone(), remap.past_f32));
             if !rasterops::has_values(&remap.cells, r.width as usize)? {
                 remaps.emptied.get_or_insert_with(|| r.name.clone());
             }
@@ -1843,6 +1854,8 @@ struct BlockRemaps {
     empty: Option<Vec<(String, f64, f64)>>,
     /// Whether every block so far was left with no value, and the raster it was said of.
     emptied: Option<Option<String>>,
+    /// Cells past the range of 32-bit floats, by step, added up over the blocks.
+    past_f32: Vec<(String, usize)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1856,6 +1869,13 @@ impl BlockRemaps {
                 total.at_most |= edges.at_most;
             } else {
                 self.terrain.push((name, edges));
+            }
+        }
+        for (i, (name, n)) in r.past_f32.into_iter().enumerate() {
+            if let Some((_, total)) = self.past_f32.get_mut(i) {
+                *total = total.saturating_add(n);
+            } else {
+                self.past_f32.push((name, n));
             }
         }
         self.empty = Some(match self.empty.take() {
@@ -1876,7 +1896,7 @@ impl BlockRemaps {
 
     /// What every block's remaps met together.
     fn met(self) -> Remaps {
-        Remaps { terrain: self.terrain, empty: self.empty.unwrap_or_default(), emptied: self.emptied.flatten() }
+        Remaps { terrain: self.terrain, empty: self.empty.unwrap_or_default(), emptied: self.emptied.flatten(), past_f32: self.past_f32 }
     }
 }
 
@@ -2017,17 +2037,20 @@ fn suitability_work(s: &Session, p: &Value) -> Result<Work, String> {
         let first = first.read()?;
         let mut scored = Vec::new();
         let mut empty = Vec::new();
+        let mut past_f32 = Vec::new();
         for (r, band, ranges, weight) in &criteria {
             let r = r.read()?;
             let on_grid = rasterops::resample_to(&r, *band, &first)?;
             let remap = rasterops::remap(&rasterops::derive(&first, &r.name, vec![on_grid])?, 0, ranges, false)?;
             empty.extend(remap.empty.into_iter().map(|(lo, hi)| (r.name.clone(), lo, hi)));
+            past_f32.extend(rasterops::past_f32_note(remap.past_f32).map(|note| format!("{}: {note}", r.name)));
             scored.push((remap.cells, *weight));
         }
         let out = rasterops::weighted_overlay(&scored)?;
         // A cell is scored only where every criterion scores it.
         let none = !rasterops::has_values(&out, first.width as usize)?;
         let mut notes: Vec<String> = rasterops::empty_ranges_note(&empty).into_iter().collect();
+        notes.extend(past_f32);
         if none {
             notes.push(format!("{name}: no cell is scored by every criterion, so the result has no cells with values"));
         }

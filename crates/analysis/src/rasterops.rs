@@ -151,7 +151,7 @@ fn per_cell_on(threads: Option<usize>, r: &Raster, cost: usize, f: impl Fn(i64, 
         || (),
         |_, row, line: &mut [f32]| {
             for (col, slot) in line.iter_mut().enumerate() {
-                *slot = f(col as i64, row as i64).map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(NODATA);
+                *slot = f(col as i64, row as i64).filter(|v| v.is_finite()).map(|v| v as f32).unwrap_or(NODATA);
             }
         },
     )?;
@@ -263,7 +263,7 @@ fn terrain_counted_on(
     if w < 3 || h < 3 || data.len() != len {
         return per_cell(r, 1, scalar).map(|pixels| (pixels, counts.finish()));
     }
-    let value = |v: Option<f64>| v.map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(NODATA);
+    let value = |v: Option<f64>| v.filter(|v| v.is_finite()).map(|v| v as f32).unwrap_or(NODATA);
     let mut out = new_band(w, h, NODATA)?;
     // A cell's gradient and its function cost about one unit of the threshold's (some 30 ns).
     let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(h, len, 0));
@@ -433,20 +433,52 @@ pub fn hillshade_on(r: &Raster, b: usize, azimuth: f64, altitude: f64, zf: f64, 
     terrain_reported(r, b, zf, ground, None, TerrainFunction::Hillshade { azimuth, altitude }).map(|(pixels, _, _)| pixels)
 }
 
+/// What a result says of its `n` cells whose value is finite but past the range of 32-bit floats,
+/// which are stored as no-data: none when there are none.
+pub fn past_f32_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 cell past the range of 32-bit floats (±3.4 × 10^38) has no value".into()),
+        n => Some(format!("{n} cells past the range of 32-bit floats (±3.4 × 10^38) have no value")),
+    }
+}
+
+/// `v` as a cell: no-data when it is not finite, and when it is finite but past the range of
+/// 32-bit floats, which is counted in `past` for [`past_f32_note`].
+pub(crate) fn stored_counting(v: f64, past: &std::sync::atomic::AtomicUsize) -> f32 {
+    if !v.is_finite() {
+        return NODATA;
+    }
+    let out = v as f32;
+    if out.is_finite() {
+        out
+    } else {
+        past.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        NODATA
+    }
+}
+
 /// A band arithmetic expression over `b1`, `b2`… (+ - * / and parentheses, numbers).
 pub fn band_math(r: &Raster, expr: &str) -> Result<Vec<f32>, String> {
+    band_math_reported(r, expr).map(|(cells, _)| cells)
+}
+
+/// [`band_math`], with how many cells came out finite but past the range of 32-bit floats and
+/// were stored as no-data ([`past_f32_note`]).
+pub fn band_math_reported(r: &Raster, expr: &str) -> Result<(Vec<f32>, usize), String> {
     band_math_on(None, r, expr)
 }
 
-/// [`band_math`] on `threads` threads (none: as many as pay off): each cell on its own, so rows go
-/// on several threads (#1252), each with its own band values.
-fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str) -> Result<Vec<f32>, String> {
+/// [`band_math_reported`] on `threads` threads (none: as many as pay off): each cell on its own,
+/// so rows go on several threads (#1252), each with its own band values.
+fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str) -> Result<(Vec<f32>, usize), String> {
     let e = Expr::parse(expr, r.band_count())?;
     let (w, h) = (r.width as usize, r.height as usize);
     let mut out = new_band(w, h, NODATA)?;
     if w == 0 {
-        return Ok(out);
+        return Ok((out, 0));
     }
+    let past = std::sync::atomic::AtomicUsize::new(0);
     // A cell reads every band and evaluates the expression: about a unit a band.
     let work = w.saturating_mul(h).saturating_mul(r.band_count().max(1));
     let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(h, work, 0));
@@ -464,18 +496,20 @@ fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str) -> Result<Vec<f3
                         *val = if r.is_valid(v) { f64::from(v) } else { f64::NAN };
                     }
                 }
-                let v = e.eval(vals) as f32;
-                *slot = if v.is_finite() { v } else { NODATA };
+                *slot = stored_counting(e.eval(vals), &past);
             }
         },
     )?;
-    Ok(out)
+    Ok((out, past.into_inner()))
 }
 
-/// A remap's cells, and its ranges whose low end isn't below the high end, which match nothing.
+/// A remap's cells, its ranges whose low end isn't below the high end, which match nothing, and
+/// how many cells took a new value past the range of 32-bit floats and were left without a value
+/// ([`past_f32_note`]).
 pub struct Remap {
     pub cells: Vec<f32>,
     pub empty: Vec<(f64, f64)>,
+    pub past_f32: usize,
 }
 
 /// Remaps value ranges `[lo, hi)` to new values; other values become no-data unless `keep`.
@@ -484,6 +518,7 @@ pub struct Remap {
 pub fn remap(r: &Raster, b: usize, ranges: &[(f64, f64, f64)], keep: bool) -> Result<Remap, String> {
     let d = band(r, b)?;
     let n = r.width as usize * r.height as usize;
+    let past = std::sync::atomic::AtomicUsize::new(0);
     // A lookup in the ranges: about a unit a cell.
     let cells = per_index(
         n,
@@ -494,17 +529,14 @@ pub fn remap(r: &Raster, b: usize, ranges: &[(f64, f64, f64)], keep: bool) -> Re
             let Some(v) = d.get(i).copied().filter(|v| r.is_valid(*v)) else { return NODATA };
             let x = v as f64;
             match ranges.iter().find(|(lo, hi, _)| x >= *lo && x < *hi) {
-                Some((_, _, new)) => {
-                    let out = *new as f32;
-                    if out.is_finite() { out } else { NODATA }
-                }
+                Some((_, _, new)) => stored_counting(*new, &past),
                 None if keep => v,
                 None => NODATA,
             }
         },
     )?;
     let empty = ranges.iter().filter(|(lo, hi, _)| lo >= hi).map(|(lo, hi, _)| (*lo, *hi)).collect();
-    Ok(Remap { cells, empty })
+    Ok(Remap { cells, empty, past_f32: past.into_inner() })
 }
 
 /// The one notice for remap ranges that match nothing, each with the raster it was given for,
@@ -595,8 +627,7 @@ pub fn weighted_overlay(criteria: &[(Vec<f32>, f64)]) -> Result<Vec<f32>, String
                 }
                 s += v as f64 * w.max(0.0) / total;
             }
-            let out = s as f32;
-            if out.is_finite() { out } else { NODATA }
+            s as f32
         },
     )
 }
@@ -1214,7 +1245,8 @@ fn idw_on(
     let every = every_point.then(|| IdwColumns::new(points));
     let mut data = new_band(w, h, NODATA)?;
     crate::control::begin(h);
-    let stored = |v: f64| Some(v as f32).filter(|v| v.is_finite()).unwrap_or(NODATA);
+    let past = std::sync::atomic::AtomicUsize::new(0);
+    let stored = |v: f64| stored_counting(v, &past);
     crate::parallel::for_each_row(
         data.chunks_mut(w),
         threads,
@@ -1275,7 +1307,12 @@ fn idw_on(
         },
     )?;
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
-    Raster::new(name, w as u32, h as u32, vec![data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32").map_err(|e| e.to_string())
+    let mut r = Raster::new(name, w as u32, h as u32, vec![data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
+        .map_err(|e| e.to_string())?;
+    if let Some(note) = past_f32_note(past.into_inner()) {
+        r.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, note));
+    }
+    Ok(r)
 }
 
 /// Unsupervised k-means classes (1..=k) of the pixels over the given bands.
@@ -2984,9 +3021,9 @@ mod tests {
                 .unwrap();
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         for expr in ["(b1 - b2) / (b1 + b2)", "b3 * 2 + 1 / b1"] {
-            let one = band_math_on(Some(1), &r, expr).unwrap();
+            let one = band_math_on(Some(1), &r, expr).unwrap().0;
             for threads in [2, 7, 16] {
-                assert_eq!(bits(&band_math_on(Some(threads), &r, expr).unwrap()), bits(&one), "{expr}, {threads} threads");
+                assert_eq!(bits(&band_math_on(Some(threads), &r, expr).unwrap().0), bits(&one), "{expr}, {threads} threads");
             }
         }
         let f = |c: i64, row: i64| (c % 5 != 0).then(|| r.value(1, c, row).map(|v| f64::from(v) / ((c - row) as f64))).flatten();
@@ -4030,20 +4067,33 @@ mod tests {
             "Float32",
         )
         .unwrap();
-        let prod = band_math(&r, "b1 * b2").unwrap();
-        assert_eq!(prod, vec![NODATA, 6.0]);
+        // Each cell past the range is counted, and said; a clean result says nothing.
+        assert_eq!(band_math_reported(&r, "b1 * b2").unwrap(), (vec![NODATA, 6.0], 1));
+        assert_eq!(band_math_reported(&r, "b1 + b2").unwrap(), (vec![2e20, 5.0], 0));
+        assert_eq!(past_f32_note(1).as_deref(), Some("1 cell past the range of 32-bit floats (±3.4 × 10^38) has no value"));
+        assert_eq!(past_f32_note(0), None);
 
         let remapped = remap(&r, 0, &[(0.0, 10.0, 1e40)], true).unwrap();
-        assert_eq!(remapped.cells[1], NODATA);
+        assert_eq!((remapped.cells[1], remapped.past_f32), (NODATA, 1));
+        assert_eq!(remap(&r, 0, &[(0.0, 10.0, 1e30)], true).unwrap().past_f32, 0);
 
+        let past =
+            |r: &Raster| r.lost.texts().filter(|t| t.contains("past the range of 32-bit floats")).map(String::from).collect::<Vec<_>>();
         let pts = vec![(Coord::new(0.0, 0.0), 1e40), (Coord::new(1.0, 1.0), 1e40)];
         let ext = Extent::new(0.0, 0.0, 1.0, 1.0);
         let idw_r = idw(&pts, &ext, 0.5, 2.0, 0, "idw", Crs::LonLat).unwrap();
         assert!(idw_r.bands[0].data.iter().all(|&v| v == NODATA), "{:?}", idw_r.bands[0].data);
+        assert_eq!(past(&idw_r), vec!["4 cells past the range of 32-bit floats (±3.4 × 10^38) have no value".to_string()]);
 
         let vp = crate::kriging::auto_variogram(&pts, &ext, crate::kriging::VariogramModel::Spherical);
         let krig_r = crate::kriging::kriging(&pts, &ext, 0.5, &vp, 2, "krig", Crs::LonLat).unwrap();
         assert!(krig_r.bands[0].data.iter().all(|&v| v == NODATA), "{:?}", krig_r.bands[0].data);
+        assert_eq!(past(&krig_r).len(), 1, "{:?}", krig_r.lost);
+
+        let clean = vec![(Coord::new(0.0, 0.0), 1.0), (Coord::new(1.0, 1.0), 3.0)];
+        assert!(past(&idw(&clean, &ext, 0.5, 2.0, 0, "idw", Crs::LonLat).unwrap()).is_empty());
+        let vp = crate::kriging::auto_variogram(&clean, &ext, crate::kriging::VariogramModel::Spherical);
+        assert!(past(&crate::kriging::kriging(&clean, &ext, 0.5, &vp, 2, "krig", Crs::LonLat).unwrap()).is_empty());
     }
 
     #[test]

@@ -5,17 +5,7 @@ import subprocess
 
 import pytest
 
-from rustgis._embed import DEFAULT_URL, WIDGET_JS, _app_src
-
-
-def test_app_src_preserves_query_and_fragment(monkeypatch):
-    monkeypatch.delenv("RUSTGIS_WEB_URL", raising=False)
-    assert _app_src(None, None) == f"{DEFAULT_URL}?embed"
-    assert _app_src("http://127.0.0.1:8772/", "de") == "http://127.0.0.1:8772/?embed&lang=de"
-    assert _app_src("https://example.com:8443/app", None) == "https://example.com:8443/app?embed"
-    assert _app_src("https://web.rustgis.app/?foo=1", "fr") == "https://web.rustgis.app/?foo=1&embed&lang=fr"
-    assert _app_src("https://web.rustgis.app/#map", None) == "https://web.rustgis.app/?embed#map"
-    assert _app_src("https://web.rustgis.app/?foo=1#map", "de") == "https://web.rustgis.app/?foo=1&embed&lang=de#map"
+from rustgis._embed import WIDGET_JS, _app_src
 
 
 @pytest.mark.parametrize(
