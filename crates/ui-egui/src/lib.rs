@@ -194,6 +194,12 @@ fn complete_gp_file(result: Result<Value, String>, id: u64, completed: &Result<V
 /// in the window's `Ui` and draws the map with [`RustGisApp::map_view`] in what is left.
 pub type Chrome = fn(&mut RustGisApp, &mut egui::Ui);
 
+/// Whether opening file `name` replaces the open project (a project, a package or a template),
+/// so a batch opens it before the data that came with it.
+fn replaces_project(name: &str) -> bool {
+    rustgis_engine::project::open_command(name) == "project.open" || name.to_ascii_lowercase().ends_with(".rgistemplate")
+}
+
 /// Files read asynchronously (browser uploads, drops) waiting to be opened: (file name, bytes).
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
@@ -7766,7 +7772,7 @@ impl RustGisApp {
         // the project about to be replaced: they're said, as held desktop drops are.
         // A project first, so the data that arrived with it goes into that project, not the one
         // it replaces, as for desktop drops.
-        arrived.sort_by_key(|(name, _)| rustgis_engine::project::open_command(name) != "project.open");
+        arrived.sort_by_key(|(name, _)| !replaces_project(name));
         let mut held = 0usize;
         for (name, bytes) in arrived {
             if saveprompt::waiting(self) {
@@ -7799,7 +7805,7 @@ impl RustGisApp {
             let mut dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             // A project first, so the data dropped with it goes into that project, not the one
             // it replaces. While the save prompt asks about replacing this one, the rest wait.
-            dropped.sort_by_key(|f| rustgis_engine::project::open_command(&f.path().display().to_string()) != "project.open");
+            dropped.sort_by_key(|f| !replaces_project(&f.path().display().to_string()));
             let mut held = 0usize;
             for f in dropped {
                 let p = f.path().display().to_string();
@@ -10954,6 +10960,8 @@ mod peer_output_tests {
         assert_eq!(h.state().session.map().layers.len(), layers, "the data isn't added to the project about to be replaced");
         let notices = h.state().session.notices_since(mark);
         assert!(notices.iter().any(|n| n.text.contains("Another file wasn't opened")), "got: {notices:?}");
+        // A template and a package replace the project too, and sort first the same way.
+        assert!(replaces_project("other.rgistemplate") && replaces_project("x.rgispkg") && !replaces_project("a.geojson"));
     }
 
     /// A downloaded project deferred by the save prompt keeps the reach it was received with,
