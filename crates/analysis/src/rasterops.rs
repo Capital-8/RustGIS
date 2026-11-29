@@ -630,6 +630,8 @@ pub fn elevation_at(r: &Raster, b: usize, ll: Coord) -> Option<f64> {
 }
 
 /// An elevation profile along a path: (distance from the start in metres, point, elevation).
+/// Each leg runs the short way round the globe, so one crossing the antimeridian stays near it,
+/// and the sample longitudes are given in -180..180 whatever range the path is given in.
 pub fn profile(r: &Raster, b: usize, path: &[Coord], samples: usize) -> Vec<(f64, Coord, Option<f64>)> {
     let samples = samples.clamp(2, 10_000);
     if path.iter().any(|p| !p.is_finite()) {
@@ -659,18 +661,8 @@ pub fn profile(r: &Raster, b: usize, path: &[Coord], samples: usize) -> Vec<(f64
         let t = if len > 0.0 { ((d - acc) / len).clamp(0.0, 1.0) } else { 0.0 };
         let at = match (path.get(li), path.get(li + 1)) {
             (Some(a), Some(c)) => {
-                let mut dx = c.x - a.x;
-                if dx > 180.0 {
-                    dx -= 360.0;
-                } else if dx < -180.0 {
-                    dx += 360.0;
-                }
-                let mut x = a.x + dx * t;
-                if x > 180.0 {
-                    x -= 360.0;
-                } else if x < -180.0 {
-                    x += 360.0;
-                }
+                // The short way round, however many turns apart the two longitudes are given.
+                let x = rustgis_geom::fold_lon(a.x + rustgis_geom::fold_lon(c.x - a.x) * t);
                 Coord::new(x, a.y + (c.y - a.y) * t)
             }
             _ => path.last().copied().unwrap_or_default(),
@@ -4064,5 +4056,16 @@ mod tests {
             assert!(d.is_finite() && c.is_finite());
             assert_eq!(z, Some(250.0), "regional antimeridian raster missed elevation at {c:?}");
         }
+
+        // Longitudes given more than 540 degrees apart (359 and -359, i.e. -1 and 1) still run
+        // the short way, through 0, not round the far side through 180.
+        let prof_turns = profile(&r, 0, &[Coord::new(359.0, 0.0), Coord::new(-359.0, 0.0)], 11);
+        assert_eq!(prof_turns.len(), 11);
+        for &(_, c, z) in &prof_turns {
+            assert!(c.x.abs() <= 1.0 + 1e-9, "sample left the short arc: {c:?}");
+            assert_eq!(z, Some(0.0), "{c:?}");
+        }
+        let mid = prof_turns.get(5).map(|s| s.1.x);
+        assert!(mid.is_some_and(|x| x.abs() < 1e-9), "{mid:?}");
     }
 }

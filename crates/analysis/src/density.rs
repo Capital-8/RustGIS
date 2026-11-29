@@ -75,23 +75,24 @@ pub fn silverman_bandwidth(points: &[(Coord, f64)], extent: &Extent) -> f64 {
         if span.is_finite() && span > 1e-4 { (span / 30.0).max(1e-4) } else { 1000.0 }
     };
 
-    let valid: Vec<(Coord, f64)> = points.iter().copied().filter(|(p, w)| p.is_finite() && w.is_finite() && *w > 0.0).collect();
-    let n = valid.len();
+    // Filtered on each pass rather than collected, so no second copy of the points is held.
+    let valid = || points.iter().copied().filter(|(p, w)| p.is_finite() && w.is_finite() && *w > 0.0);
+    let n = valid().count();
     if n < 2 {
         return fallback();
     }
 
-    let (sum_x, sum_y, sum_w) = valid.iter().fold((0.0, 0.0, 0.0), |(sx, sy, sw), (p, w)| (sx + p.x * w, sy + p.y * w, sw + w));
+    let (sum_x, sum_y, sum_w) = valid().fold((0.0, 0.0, 0.0), |(sx, sy, sw), (p, w)| (sx + p.x * w, sy + p.y * w, sw + w));
     if sum_w <= 0.0 || !sum_w.is_finite() || !sum_x.is_finite() || !sum_y.is_finite() {
         return fallback();
     }
     let mean_x = sum_x / sum_w;
     let mean_y = sum_y / sum_w;
 
-    let sum_sq_dist = valid.iter().fold(0.0, |acc, (p, w)| acc + w * ((p.x - mean_x).powi(2) + (p.y - mean_y).powi(2)));
+    let sum_sq_dist = valid().fold(0.0, |acc, (p, w)| acc + w * ((p.x - mean_x).powi(2) + (p.y - mean_y).powi(2)));
     let std_dist = (sum_sq_dist / sum_w).sqrt();
 
-    let mut dists: Vec<(f64, f64)> = valid.iter().map(|(p, w)| (((p.x - mean_x).powi(2) + (p.y - mean_y).powi(2)).sqrt(), *w)).collect();
+    let mut dists: Vec<(f64, f64)> = valid().map(|(p, w)| (((p.x - mean_x).powi(2) + (p.y - mean_y).powi(2)).sqrt(), w)).collect();
     dists.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let half_w = sum_w * 0.5;

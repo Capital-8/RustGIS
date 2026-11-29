@@ -106,6 +106,39 @@ fn distinct_neighbors(pts: &[(f64, f64)], ring: &[usize], pos: usize) -> Option<
     Some((prev, next))
 }
 
+/// The nearest vertex before and after each position of `ring` that differs from it, as
+/// [`distinct_neighbors`] gives them, in one pass round the ring: a vertex repeated in a run
+/// shares the neighbors of the run. All `None` when every vertex coincides.
+fn ring_neighbors(pts: &[(f64, f64)], ring: &[usize]) -> Vec<Option<((f64, f64), (f64, f64))>> {
+    let n = ring.len();
+    let at = |i: usize| pts[ring[i % n]];
+    // A position whose predecessor differs from it, to start the walk from.
+    let Some(s) = (0..n).find(|&i| at(i + n - 1) != at(i)) else {
+        return vec![None; n];
+    };
+    let mut prev = vec![(0.0, 0.0); n];
+    let mut last = at(s + n - 1);
+    for step in 0..n {
+        let i = (s + step) % n;
+        if step > 0 && at(i + n - 1) != at(i) {
+            last = at(i + n - 1);
+        }
+        prev[i] = last;
+    }
+    // The position before `s` has a successor that differs from it; walk back from there.
+    let e = (s + n - 1) % n;
+    let mut next = vec![(0.0, 0.0); n];
+    let mut last = at(e + 1);
+    for step in 0..n {
+        let i = (e + n - step) % n;
+        if step > 0 && at(i + 1) != at(i) {
+            last = at(i + 1);
+        }
+        next[i] = last;
+    }
+    prev.into_iter().zip(next).map(Some).collect()
+}
+
 /// Triangles (indices into `outer` followed by each hole's vertices, in order) covering the polygon.
 /// Rings are open (no repeated closing vertex). `None` when the polygon is degenerate or too large.
 pub fn triangulate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Option<Vec<[usize; 3]>> {
@@ -131,7 +164,8 @@ pub fn triangulate_reporting(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) ->
     for h in holes {
         let mut r: Vec<usize> = (start..start + h.len()).collect();
         start += h.len();
-        if h.len() < 3 {
+        // A hole of fewer than three vertices, or whose vertices all coincide, has no area.
+        if h.len() < 3 || h.first().is_none_or(|f| h.iter().all(|p| p == f)) {
             continue;
         }
         if area2(h) > 0.0 {
@@ -164,20 +198,24 @@ pub fn triangulate_reporting(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) ->
                 });
             ring_ok && holes_ok
         };
-        let mut best: Option<(usize, f64)> = None;
-        for (k, &vi) in ring.iter().enumerate() {
-            let v = pts[vi];
-            if !in_interior_wedge(h_prev, pm, h_next, v) {
-                continue;
-            }
-            let Some((r_prev, r_next)) = distinct_neighbors(&pts, &ring, k) else {
-                continue;
-            };
-            if !in_interior_wedge(r_prev, v, r_next, pm) {
-                continue;
-            }
-            let d = (v.0 - pm.0).powi(2) + (v.1 - pm.1).powi(2);
-            if best.is_none_or(|b| d < b.1) {
+        // A hole touching the ring at its rightmost vertex is spliced in there, with a bridge of
+        // no length.
+        let mut best: Option<(usize, f64)> = ring.iter().position(|&vi| pts[vi] == pm).map(|k| (k, 0.0));
+        if best.is_none() {
+            work += ring.len();
+            let neighbors = ring_neighbors(&pts, &ring);
+            for (k, &vi) in ring.iter().enumerate() {
+                let v = pts[vi];
+                let d = (v.0 - pm.0).powi(2) + (v.1 - pm.1).powi(2);
+                if best.is_some_and(|b| d >= b.1) || !in_interior_wedge(h_prev, pm, h_next, v) {
+                    continue;
+                }
+                let Some((r_prev, r_next)) = neighbors.get(k).copied().flatten() else {
+                    continue;
+                };
+                if !in_interior_wedge(r_prev, v, r_next, pm) {
+                    continue;
+                }
                 let clear = edges_clear(v, &mut work);
                 if work > MAX_WORK {
                     return None;
@@ -366,5 +404,41 @@ mod tests {
         assert!(!fanned3, "hole with repeated rightmost vertex should bridge cleanly");
         assert!((area(&all3, &tris3) - 98.0).abs() < 1e-9, "expected area 98, got {}", area(&all3, &tris3));
         assert!(!tris3.iter().any(|t| in_triangle((6.5, 5.0), all3[t[0]], all3[t[1]], all3[t[2]])));
+    }
+
+    #[test]
+    fn a_hole_with_no_area_is_left_out_and_one_touching_the_outer_ring_is_spliced_in() {
+        let sq = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        // Every vertex of the hole at one point: no area, so the square stays whole.
+        let dot = vec![(3.0, 3.0); 4];
+        let (tris, fanned) = triangulate_reporting(&sq, std::slice::from_ref(&dot)).unwrap();
+        let all: Vec<(f64, f64)> = sq.iter().chain(&dot).copied().collect();
+        assert!(!fanned);
+        assert!((area(&all, &tris) - 100.0).abs() < 1e-9, "{}", area(&all, &tris));
+        // A hole whose rightmost vertex is the square's corner (10, 10): bridged there with no
+        // length, and its 1.5 units of area left out.
+        let touching = vec![(8.0, 9.0), (10.0, 10.0), (9.0, 8.0)];
+        let (tris, _) = triangulate_reporting(&sq, std::slice::from_ref(&touching)).unwrap();
+        let all: Vec<(f64, f64)> = sq.iter().chain(&touching).copied().collect();
+        assert!((area(&all, &tris) - 98.5).abs() < 1e-9, "{}", area(&all, &tris));
+    }
+
+    #[test]
+    fn ring_neighbors_match_distinct_neighbors_and_long_duplicate_runs_stay_bounded() {
+        let pts = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+        let ring: Vec<usize> = (0..pts.len()).collect();
+        let all = ring_neighbors(&pts, &ring);
+        for (k, got) in all.iter().enumerate() {
+            assert_eq!(*got, distinct_neighbors(&pts, &ring, k), "position {k}");
+        }
+        assert!(ring_neighbors(&[(2.0, 2.0); 3], &[0, 1, 2]).iter().all(Option::is_none));
+        // A square whose first corner repeats 2,500 times, with a hole: finishes and covers the
+        // area between them.
+        let mut outer = vec![(0.0, 0.0); 2500];
+        outer.extend([(10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let hole = vec![(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)];
+        let tris = triangulate(&outer, std::slice::from_ref(&hole)).unwrap();
+        let all: Vec<(f64, f64)> = outer.iter().chain(&hole).copied().collect();
+        assert!((area(&all, &tris) - 96.0).abs() < 1e-9, "{}", area(&all, &tris));
     }
 }
