@@ -77,7 +77,7 @@ pub(crate) fn is_logged(s: &Session, id: &str, params: &Value) -> bool {
 pub(crate) fn kept_params(params: &Value) -> Value {
     // Scrub active logins and S3 wrappers before clipping so a secret spanning LOG_PARAMS_BYTES
     // cannot leave a recognizable prefix behind.
-    let v = redacted(&clip(&scrub_log_value(params.clone(), 0), LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0, true));
+    let v = redacted(&clip(&scrub_log_value(params.clone(), 0, true), LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0, true));
     if serde_json::to_vec(&v).map_or(0, |b| b.len()) <= LOG_PARAMS_BYTES {
         return v;
     }
@@ -200,7 +200,7 @@ fn review_value(v: &Value, depth: usize) -> Result<Value, String> {
 }
 
 fn redacted(v: &Value) -> Value {
-    scrub_log_value(crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0)
+    scrub_log_value(crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0, false)
 }
 
 /// Removes active login values and runtime capability wrappers from strings and object keys
@@ -210,15 +210,18 @@ fn scrub_log_text(t: &str) -> String {
     crate::render::rustgis_tiles::logins::scrub(&crate::sources::scrub_s3_wrappers(t))
 }
 
-fn scrub_log_value(v: Value, depth: usize) -> Value {
+/// `sized`: a document or a file's contents is left whole, as [`clip`] (which runs next) keeps
+/// only its size, so the size said is the one passed; anywhere else (a document found in text
+/// after the clip, [`redacted`]) it is scrubbed too.
+fn scrub_log_value(v: Value, depth: usize, sized: bool) -> Value {
     match v {
         // A document or a file's contents is kept as its size only ([`clip`]): left whole here, so
         // the size given is the one passed, not that of the text scrubbed.
-        Value::String(t) if is_document(&t) || is_base64(&t) => Value::String(t),
+        Value::String(t) if sized && (is_document(&t) || is_base64(&t)) => Value::String(t),
         Value::String(t) => Value::String(scrub_log_text(&t)),
-        Value::Array(a) if depth < 8 => Value::Array(a.into_iter().map(|x| scrub_log_value(x, depth + 1)).collect()),
+        Value::Array(a) if depth < 8 => Value::Array(a.into_iter().map(|x| scrub_log_value(x, depth + 1, sized)).collect()),
         Value::Object(o) if depth < 8 => {
-            Value::Object(o.into_iter().map(|(k, x)| (scrub_log_text(&k), scrub_log_value(x, depth + 1))).collect())
+            Value::Object(o.into_iter().map(|(k, x)| (scrub_log_text(&k), scrub_log_value(x, depth + 1, sized))).collect())
         }
         Value::Array(_) | Value::Object(_) => Value::String("[omitted: nested too deeply]".into()),
         other => other,

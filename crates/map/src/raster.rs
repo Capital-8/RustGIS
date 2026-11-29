@@ -524,7 +524,10 @@ impl RasterLayer {
     /// is set so lazy overview and tile reads do not sign with an active S3 or web-service login.
     pub fn fetch_address(&self) -> Option<std::borrow::Cow<'_, str>> {
         let path = self.path.as_deref()?;
-        if self.anonymous && !path.starts_with("rustgis-anonymous:") {
+        // A file on this computer is read as it is: no login reaches it, and its readers don't see
+        // through the wrapper.
+        let local = !path.contains("://") || path.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://"));
+        if self.anonymous && !local && !path.starts_with("rustgis-anonymous:") {
             Some(std::borrow::Cow::Owned(format!("rustgis-anonymous:{path}")))
         } else {
             Some(std::borrow::Cow::Borrowed(path))
@@ -3925,5 +3928,9 @@ mod tests {
 
         let already = RasterLayer::unread_in_place("rustgis-anonymous:s3://bucket/scene.tif").with_anonymous(true);
         assert_eq!(already.fetch_address().as_deref(), Some("rustgis-anonymous:s3://bucket/scene.tif"));
+
+        // A file on this computer is read as it is: its in-place readers don't see through the wrapper.
+        let local = RasterLayer::unread_in_place("/data/big.tif").with_anonymous(true);
+        assert_eq!(local.fetch_address().as_deref(), Some("/data/big.tif"));
     }
 }

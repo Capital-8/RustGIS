@@ -1315,6 +1315,13 @@ fn project_log_scrubs_active_logins_and_s3_wrappers() {
     assert!(!deep_logged.contains(escaped_inner), "deep log_params leaked JSON-escaped quoted login: {deep_logged}");
     assert!(!deep_logged.contains("rustgis-s3:"), "deep log_params leaked s3 wrapper: {deep_logged}");
     assert!(!deep_logged.contains(&s3_tok), "deep log_params leaked wrapped token: {deep_logged}");
+    // A document inside text (JSON in a note or script, read out after the clip) is scrubbed too:
+    // only a document passed as a parameter itself is left whole for its size.
+    let inner_doc = format!("{{\"pad\": \"{}\", \"key\": \"{quoted_secret}\"}}", "x".repeat(300));
+    let outer = serde_json::to_string(&json!({"doc": inner_doc})).unwrap();
+    let in_text = crate::log_params(&json!({"note": format!("ran {outer}")})).into_log_value().to_string();
+    assert!(!in_text.contains(&quoted_secret), "a document in text leaked a login: {in_text}");
+    assert!(!in_text.contains(escaped_inner), "a document in text leaked a JSON-escaped login: {in_text}");
     let (kept_deep, partial) = crate::project_log::kept_and_partial(&deep);
     assert!(partial, "deeply nested omitted container must mark params partial: {kept_deep}");
 

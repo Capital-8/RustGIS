@@ -418,9 +418,17 @@ pub fn anonymous(url: &str) -> String {
 }
 
 /// `url` read anonymously, wrapped in [`ANONYMOUS`] once: an address already wrapped is kept as
-/// it is.
+/// it is, and so is a file on this computer, which no login reaches and whose readers don't see
+/// through the wrapper.
 pub fn anonymous_once(url: &str) -> String {
-    if split_anonymous(url).1 { url.to_string() } else { anonymous(url) }
+    if split_anonymous(url).1 || is_local_path(url) { url.to_string() } else { anonymous(url) }
+}
+
+/// Whether `url` names a file on this computer: no scheme (`https://`, `s3://`, or a wrapper
+/// holding one), or `file://`.
+pub fn is_local_path(url: &str) -> bool {
+    let u = url.trim_start();
+    !u.contains("://") || u.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://"))
 }
 
 /// Splits off [`ANONYMOUS`]: the address, and whether it is read anonymously.
@@ -1148,6 +1156,11 @@ mod tests {
         assert_eq!(once, anonymous(url));
         assert_eq!(anonymous_once(&once), once);
         assert_eq!(split_anonymous(&anonymous_once(&once)), (url, true));
+        // A file on this computer is read as it is.
+        for local in ["/data/big.tif", "C:\\data\\big.tif", "relative/big.tif", "file:///data/big.tif"] {
+            assert_eq!(anonymous_once(local), local);
+        }
+        assert_eq!(anonymous_once("s3://b/k.tif"), anonymous("s3://b/k.tif"));
     }
 
     /// A public `s3://` address from a catalog: read anonymously at AWS's global endpoint, or at
