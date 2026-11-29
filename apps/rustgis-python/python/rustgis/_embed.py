@@ -297,8 +297,12 @@ def _app_src(url: Optional[str], lang: Optional[str]) -> str:
     parts = urlsplit(base)
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc or not parts.hostname:
         raise ValueError(f"web app url must be an http:// or https:// address with a host, got {base!r}")
+    kept = [q for q in parts.query.split("&") if q]
+    if lang:
+        # The app reads the first `lang`: an explicit one replaces any the address holds.
+        kept = [q for q in kept if q.split("=", 1)[0] != "lang"]
     extra = "embed" + (f"&lang={quote(lang)}" if lang else "")
-    query = f"{parts.query}&{extra}" if parts.query else extra
+    query = "&".join(kept + [extra])
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 

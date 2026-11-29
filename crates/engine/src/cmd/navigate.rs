@@ -179,7 +179,7 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Null)
         }).inputs(bookmark_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"name": string, "to": index (0: first; past the end: last), "map"?: name}"#),
-        C::new("bookmark.save", "Export Bookmarks", "Home › Navigate › Bookmarks", |s, p| super::items::save_item(s, "bookmarks", p)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("bookmark.save", "Export Bookmarks", "Home › Navigate › Bookmarks", |s, p| super::items::save_item(s, "bookmark.save", "bookmarks", p)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .params(r#"{"path": "*.rgisbookmarks"}"#),
         C::new("bookmark.import", "Import Bookmarks", "Home › Navigate › Bookmarks", import_bookmarks).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
@@ -214,7 +214,8 @@ pub fn commands() -> Vec<C> {
                 return Err("a project keeps at least one map".into());
             }
             let i = required_map_at(s,p)?;
-            s.project.maps.remove(i);
+            let named = super::layout::maps_layouts_name(&s.project);
+            let gone = s.project.maps.remove(i).name;
             // Deleting another map keeps the one in view (a map tab's close button).
             let active = s.project.active_map;
             if i < active {
@@ -224,6 +225,8 @@ pub fn commands() -> Vec<C> {
                 s.active_layer = s.map().layers.first().map(|l| l.id);
                 s.table_layer = None;
             }
+            super::layout::say_map_texts(s, &named);
+            super::presentation::say_pages_without_their_map(s, super::presentation::PagesOf::Map(&gone));
             Ok(Value::Null)
         }).transition(unmodelled_transition).inputs(required_map_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"name": string}"#),
@@ -1307,21 +1310,7 @@ fn basemap(s: &mut Session, p: &Value) -> CmdResult {
     let n = s_name(p)?;
     let basemap = Basemap::from_code(n).ok_or_else(|| format!("unknown basemap '{n}'"))?;
     // The blank basemap's paper (#2532): absent keeps it, null takes it off (white).
-    let paper = match p.get("color") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        // Six hex digits: `from_hex` alone would take a sign in a pair ("#+F0000").
-        Some(Value::String(c)) => match c
-            .trim()
-            .strip_prefix('#')
-            .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(rustgis_map::Rgba::from_hex)
-        {
-            Some(rgba) => Some(Some(rgba)),
-            None => return Err(format!("color must be \"#RRGGBB\" (opaque), not '{c}'")),
-        },
-        Some(_) => return Err("color must be \"#RRGGBB\" or null".into()),
-    };
+    let paper = super::opaque_color(p, "color")?;
     let m = s.map_mut();
     m.basemap = basemap;
     // A built-in basemap takes the place of the web basemaps (tile overlays stay).
@@ -1490,6 +1479,7 @@ pub(crate) fn bookmarks_file(map: &Map) -> Result<Vec<u8>, String> {
 
 fn import_bookmarks(s: &mut Session, p: &Value) -> CmdResult {
     let text = super::items::read_text(p)?;
+    crate::project::check_format(&text, "bookmarks file")?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("not a RustGIS bookmarks file: {e}"))?;
     let list = v.get("bookmarks").and_then(Value::as_array).ok_or("not a RustGIS bookmarks file: no bookmarks")?;
     let m = s.map_mut();

@@ -20,7 +20,7 @@ pub enum Marker {
     Star,
     /// A character of a font, as QGIS's font markers draw one: the size is the font's em.
     Char(Glyph),
-    /// A PNG, JPEG or SVG image, as QGIS's raster image markers draw one: the size is its width,
+    /// A PNG, JPEG or SVG image, as QGIS's raster image and SVG markers draw one: the size is its width,
     /// its height as the image's proportions make it. Its fill and outline don't change it.
     Picture(Picture),
 }
@@ -1010,6 +1010,8 @@ pub struct LegendEntry {
     /// The Unique Values fallback row (`<all other values>`), told apart from a class whatever
     /// its label: a legend can leave it out without touching a class that bears the same name.
     pub fallback: bool,
+    /// The features its row stands for, in a legend that counts them (#3237).
+    pub count: Option<u64>,
 }
 
 impl LegendEntry {
@@ -1021,12 +1023,13 @@ impl LegendEntry {
             strokes: strokes.cloned().unwrap_or_default(),
             fills: fills.cloned().unwrap_or_default(),
             fallback: false,
+            count: None,
         }
     }
 
     /// A row with no stacked strokes or fills of its own.
     pub fn plain(label: String, symbol: Symbol) -> Self {
-        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false }
+        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false, count: None }
     }
 }
 
@@ -1771,48 +1774,77 @@ impl Renderer {
 
     /// Classes present among the kept rows at the drawing scale and page.
     pub fn legend_with(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env) -> Vec<LegendEntry> {
-        let Renderer::Unique {
-            field,
-            classes,
-            other,
-            class_labels,
-            other_label,
-            expression,
-            other_fills,
-            other_strokes,
-            class_strokes,
-            class_fills,
-            ..
-        } = self
+        let Renderer::Unique { classes, other, class_labels, other_label, other_fills, other_strokes, class_strokes, class_fills, .. } =
+            self
         else {
             return self.legend();
         };
-        // A fallback that draws nothing has nothing to stand for in a legend: its own symbol as
-        // `Symbol::draws` has it (as a web style does), else its stacked strokes (on lines and
-        // points) or stacked fills (on areas); a point of size 0 draws none of them.
+        let visible = self.fallback_draws(ds);
+        if self.too_many_to_class(ds.features.len()) {
+            let mut all = self.legend();
+            all.retain(|e| visible || !e.fallback);
+            return all;
+        }
+        let mut used = vec![false; classes.len()];
+        let mut other_used = false;
+        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
+        let mut unseen = classes.iter().map(|(k, _)| k.as_str()).collect::<std::collections::HashSet<_>>().len() + 1;
+        self.visit_unique(ds, rows, env, |class| {
+            let seen = match class.and_then(|i| used.get_mut(i)) {
+                Some(u) => std::mem::replace(u, true),
+                None => std::mem::replace(&mut other_used, true),
+            };
+            if !seen {
+                unseen -= 1;
+            }
+            unseen > 0
+        });
+        let mut v: Vec<LegendEntry> = self
+            .class_order()
+            .into_iter()
+            .filter(|i| used.get(*i).copied().unwrap_or(false))
+            .filter_map(|i| classes.get(i))
+            .map(|(k, s)| LegendEntry::class(unique_label(class_labels, k), *s, class_strokes.get(k), class_fills.get(k)))
+            .collect();
+        if other_used && visible {
+            v.push(LegendEntry {
+                label: other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()),
+                symbol: *other,
+                strokes: other_strokes.clone(),
+                fills: other_fills.clone(),
+                fallback: true,
+                count: None,
+            });
+        }
+        v
+    }
+
+    /// Whether Unique Values' fallback draws something on `ds`; false for the other renderers.
+    /// One that draws nothing has nothing to stand for in a legend: its own symbol as
+    /// `Symbol::draws` has it (as a web style does), else its stacked strokes (on lines and
+    /// points) or stacked fills (on areas); a point of size 0 draws none of them.
+    fn fallback_draws(&self, ds: &Dataset) -> bool {
+        let Renderer::Unique { other, other_strokes, other_fills, .. } = self else { return false };
         let polygon = ds.geometry_type == GeometryType::Polygon;
         let strokes = !polygon
             && other_strokes.iter().any(|s| s.color.unwrap_or(other.stroke).a() > 0 && s.width.unwrap_or(other.stroke_width) > 0.0);
         let fills = polygon && other_fills.iter().any(|f| f.draws(other.fill));
         let sized = ds.geometry_type != GeometryType::Point || other.size > 0.0;
-        let visible = other.draws(ds.geometry_type) || (sized && (strokes || fills));
-        if expression.is_some() && ds.features.len().saturating_mul(classes.len().max(1)) > MAX_LEGEND_STEPS {
-            let mut all = self.legend();
-            all.retain(|e| visible || !e.fallback);
-            return all;
-        }
-        // A value matches its first class, as in `symbol_for`.
+        other.draws(ds.geometry_type) || (sized && (strokes || fills))
+    }
+
+    /// Gives `visit` the class of each kept row of Unique Values, as an index into `classes`
+    /// (`None` for `<all other values>`), until it returns false. A value matches its first class,
+    /// as in `symbol_for`; by expression, each feature is classed as it is drawn. Nothing for the
+    /// other renderers.
+    fn visit_unique(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env, mut visit: impl FnMut(Option<usize>) -> bool) {
+        let Renderer::Unique { field, classes, expression, .. } = self else { return };
         let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (i, (k, _)) in classes.iter().enumerate() {
             index.entry(k.as_str()).or_insert(i);
         }
         let fi = ds.field_index(field);
-        // By expression: each feature classed as it is drawn.
         let classer = expression.as_ref().map(|_| self.classer_with(ds, env));
-        let mut used = vec![false; classes.len()];
-        let mut other_used = false;
-        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
-        let mut unseen = index.len() + 1;
         // One buffer for every value's text, rather than a string per feature.
         let mut text = String::new();
         for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
@@ -1829,34 +1861,80 @@ impl Renderer {
                     index.get(text.as_str()).copied()
                 })
             };
-            let seen = match class.and_then(|i| used.get_mut(i)) {
-                Some(u) => std::mem::replace(u, true),
-                None => std::mem::replace(&mut other_used, true),
-            };
-            if !seen {
-                unseen -= 1;
-                if unseen == 0 {
-                    break;
-                }
+            if !visit(class) {
+                break;
             }
         }
-        let mut v: Vec<LegendEntry> = self
-            .class_order()
-            .into_iter()
-            .filter(|i| used.get(*i).copied().unwrap_or(false))
-            .filter_map(|i| classes.get(i))
-            .map(|(k, s)| LegendEntry::class(unique_label(class_labels, k), *s, class_strokes.get(k), class_fills.get(k)))
-            .collect();
-        if other_used && visible {
-            v.push(LegendEntry {
-                label: other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()),
-                symbol: *other,
-                strokes: other_strokes.clone(),
-                fills: other_fills.clone(),
-                fallback: true,
-            });
+    }
+
+    /// Whether classing `features` features by expression takes more than [`MAX_LEGEND_STEPS`].
+    pub(crate) fn too_many_to_class(&self, features: usize) -> bool {
+        let Renderer::Unique { classes, expression, .. } = self else { return false };
+        expression.is_some() && features.saturating_mul(classes.len().max(1)) > MAX_LEGEND_STEPS
+    }
+
+    /// Adds to `counts` the kept `rows` of each class (#3237): Unique Values' in `classes` order,
+    /// then `<all other values>`; Graduated Colors' in the order of its breaks. Nothing for the
+    /// other renderers.
+    pub(crate) fn count_classes(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env, counts: &mut Vec<u64>) {
+        match self {
+            Renderer::Unique { classes, .. } => {
+                counts.resize(classes.len().saturating_add(1), 0);
+                self.visit_unique(ds, rows, env, |class| {
+                    let slot = class.unwrap_or(classes.len()).min(classes.len());
+                    if let Some(n) = counts.get_mut(slot) {
+                        *n += 1;
+                    }
+                    true
+                });
+            }
+            Renderer::Graduated { breaks, .. } => {
+                counts.resize(breaks.len(), 0);
+                let classer = self.classer_with(ds, env);
+                for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
+                    if let Some(Slot::Class(i)) = self.class_in(ds, r, &classer)
+                        && let Some(n) = counts.get_mut(i)
+                    {
+                        *n += 1;
+                    }
+                }
+            }
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
         }
-        v
+    }
+
+    /// [`Renderer::legend`] with each entry's number of features, from [`Renderer::count_classes`];
+    /// without `all`, only the rows [`Renderer::legend_with`] would list. No `counts`, no numbers:
+    /// Unique Values by expression too large to class ([`Renderer::too_many_to_class`]). `ds` gives
+    /// the geometry family alone.
+    pub(crate) fn counted_entries(&self, ds: &Dataset, counts: Option<&[u64]>, all: bool) -> Vec<LegendEntry> {
+        let mut entries = self.legend();
+        match self {
+            Renderer::Unique { classes, .. } => {
+                if let Some(counts) = counts {
+                    // `legend()` lists the classes in `class_order`, then the fallback: so do these.
+                    let slots = self.class_order().into_iter().chain([classes.len()]);
+                    for (e, slot) in entries.iter_mut().zip(slots) {
+                        e.count = Some(counts.get(slot).copied().unwrap_or(0));
+                    }
+                }
+                if !all {
+                    // As `legend_with` lists them: the classes with a feature, and the fallback
+                    // when it has one and draws something.
+                    let visible = self.fallback_draws(ds);
+                    entries.retain(|e| e.count != Some(0) && (!e.fallback || visible));
+                }
+            }
+            Renderer::Graduated { .. } => {
+                if let Some(counts) = counts {
+                    for (slot, e) in entries.iter_mut().enumerate() {
+                        e.count = Some(counts.get(slot).copied().unwrap_or(0));
+                    }
+                }
+            }
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
+        }
+        entries
     }
 
     /// The order `legend()` lists the Unique Values classes in: their indices in `classes`, by
@@ -1917,6 +1995,7 @@ impl Renderer {
                     strokes: other_strokes.clone(),
                     fills: other_fills.clone(),
                     fallback: true,
+                    count: None,
                 });
                 v
             }

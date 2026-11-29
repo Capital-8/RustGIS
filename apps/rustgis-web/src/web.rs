@@ -5,8 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rustgis_ui_egui::rustgis_engine::{data::diagnostics::Capture, sources::message_with_address};
-use rustgis_ui_egui::{Inbox, RustGisApp, Services, Slot};
+use rustgis_ui_egui::rustgis_engine::{
+    data::diagnostics::{
+        Capture,
+        fetch_reason::{BROWSER_UNREACHABLE, LARGER_THAN, STALLED},
+    },
+    sources::message_with_address,
+};
+use rustgis_ui_egui::{FindChords, Inbox, RustGisApp, Services, Slot};
 
 use crate::parts::Notes;
 use wasm_bindgen::JsCast as _;
@@ -344,13 +350,14 @@ struct WebShell {
     embed: Option<Embed>,
     /// The app's Ctrl (⌘) shortcuts, kept current for [`keep_app_shortcuts`].
     taken: TakenKeys,
-    /// [`RustGisApp::shortcuts_fingerprint`] when `taken` was last filled.
-    taken_print: Option<u64>,
+    /// [`RustGisApp::shortcuts_fingerprint`] and [`RustGisApp::script_find_keys`] when `taken`
+    /// was last filled.
+    taken_print: Option<(u64, FindChords)>,
 }
 
-/// The app's Ctrl (⌘) shortcuts as (Alt, Shift, key): [`RustGisApp::command_keys`], shared with
-/// the page's key listener.
-type TakenKeys = Rc<RefCell<Vec<(bool, bool, egui::Key)>>>;
+/// The app's Ctrl (⌘) shortcuts as (Alt, Shift, key), [`RustGisApp::command_keys`], and the Script
+/// box's find chords, [`RustGisApp::script_find_keys`], shared with the page's key listener.
+type TakenKeys = Rc<RefCell<(Vec<(bool, bool, egui::Key)>, FindChords)>>;
 
 /// The link to the page that embeds the app (`?embed`; see `embed.rs`).
 struct Embed {
@@ -451,6 +458,20 @@ impl Embed {
     }
 }
 
+impl WebShell {
+    /// Keeps the key listener's shortcuts current: the shortcuts can be changed in the app, and
+    /// the Script box takes its find chords only while it has the focus. Rebuilt only when one of
+    /// them changed.
+    fn follow_keys(&mut self, ctx: &egui::Context) {
+        let find = self.app.script_find_keys(ctx);
+        let print = (self.app.shortcuts_fingerprint(), find);
+        if self.taken_print.as_ref() != Some(&print) {
+            *self.taken.borrow_mut() = (self.app.command_keys(), print.1.clone());
+            self.taken_print = Some(print);
+        }
+    }
+}
+
 impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The GPU map backend draws inside egui's wgpu pass; hand over the render state.
@@ -482,17 +503,14 @@ impl eframe::App for WebShell {
         }
         self.app.logic(ctx);
         self.dirty.set(self.app.session.dirty());
-        // The shortcuts can be changed in the app: the key listener follows, rebuilt only when
-        // the keymap changed.
-        let print = self.app.shortcuts_fingerprint();
-        if self.taken_print != Some(print) {
-            self.taken_print = Some(print);
-            *self.taken.borrow_mut() = self.app.command_keys();
-        }
+        self.follow_keys(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+        // The pass may have moved the focus into the Script box, or out of it: a key pressed
+        // before the next frame's `logic` is judged by where the focus is now.
+        self.follow_keys(ui.ctx());
     }
 }
 
@@ -838,7 +856,7 @@ async fn fetch_reached(
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
-        let stalled = || format!("nothing came in {} seconds", STALL_MS / 1000);
+        let stalled = || format!("{STALLED} {} seconds", STALL_MS / 1000);
         let result = async {
             // A refused fetch is an opaque TypeError ("Failed to fetch") by design. Keep its message
             // only on requests without a login: even a browser's error may repeat credentials.
@@ -855,7 +873,7 @@ async fn fetch_reached(
                         e.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| err(e))
                     };
                     format!(
-                        "the browser couldn't reach it (offline, blocked by a browser extension or the network, or the server doesn't accept requests from web pages): {why}"
+                        "{BROWSER_UNREACHABLE} (offline, blocked by a browser extension or the network, or the server doesn't accept requests from web pages): {why}"
                     )
                 })?
                 .dyn_into()
@@ -918,7 +936,7 @@ async fn fetch_reached(
                         if whole_tail.is_some() {
                             return Err(message_with_address(&url, cache::NO_RANGES));
                         }
-                        return Err(format!("larger than {max} bytes"));
+                        return Err(format!("{LARGER_THAN} {max} bytes"));
                     }
                     let at = bytes.len();
                     bytes.resize(at + n, 0);
@@ -1008,7 +1026,7 @@ async fn post_json(
         let result = async {
             let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
                 .await
-                .map_err(|_| "the browser couldn't reach it (offline, or the server doesn't accept requests from web pages)".to_string())?
+                .map_err(|_| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))?
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());
@@ -1109,7 +1127,7 @@ async fn head(
         let result = async {
             let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
                 .await
-                .map_err(|_| "the browser couldn't reach it (offline, or the server doesn't accept requests from web pages)".to_string())?
+                .map_err(|_| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))?
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());
@@ -1287,6 +1305,8 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
         save_project: None,
         // The browser's camera isn't asked yet (a phone's shell asks its own).
         take_photo: None,
+        // The browser gives egui's own fields its typing: no text field of its own is needed.
+        enter_text: None,
         // A text field's Paste: the page reads the clipboard (Firefox and Safari show a Paste
         // button to confirm, Chrome asks once); only over HTTPS, where the browser offers it.
         read_clipboard: clipboard().map(|clipboard| -> Box<dyn Fn(Slot<Result<String, String>>)> {
@@ -1365,30 +1385,17 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("Script"), &["txt"])
             } else if purpose == "shapefile" {
                 rfd::AsyncFileDialog::new().add_filter("Shapefile", &["shp", "dbf", "shx", "prj", "cpg", "zip"])
-            } else if purpose == "project" {
-                rfd::AsyncFileDialog::new().add_filter(
-                    rustgis_ui_egui::tl!("Projects and JSON data (RustGIS, GeoLibre)"),
-                    &["rgis", "rgisx", "rgispkg", "geolibre", "json"],
-                )
+            } else if let Some(exts) = crate::picker::filter_extensions(purpose) {
+                let label = if purpose == "project" {
+                    rustgis_ui_egui::tl!("Projects and JSON data (RustGIS, QGIS, GeoLibre)")
+                } else if purpose == "geolibre" {
+                    rustgis_ui_egui::tl!("GeoLibre project")
+                } else {
+                    "RustGIS items"
+                };
+                rfd::AsyncFileDialog::new().add_filter(label, exts)
             } else if purpose == "qgisProject" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("QGIS project"), &["qgs", "qgz"])
-            } else if purpose == "item" {
-                rfd::AsyncFileDialog::new().add_filter(
-                    "RustGIS items",
-                    &[
-                        "rgismap",
-                        "rgismpk",
-                        "rgispkg",
-                        "rgislyr",
-                        "rgisstyle",
-                        "rgisramp",
-                        "rgistemplate",
-                        "rgistask",
-                        "rgisbookmarks",
-                        "rgis",
-                        "rgisx",
-                    ],
-                )
             } else if purpose == "ramp" {
                 rfd::AsyncFileDialog::new().add_filter("Colour ramps", &["rgisramp", "xml", "qml", "txt", "clr", "cpt"])
             } else if purpose == "layout" {
@@ -1426,7 +1433,7 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
             });
         })),
         open_options: None,
-        download: Some(Box::new(|name: &str, bytes: Vec<u8>| download(name, &bytes))),
+        download: Some(Box::new(|name: &str, bytes: std::sync::Arc<Vec<u8>>| download(name, &bytes))),
         inbox: Some(inbox),
         geolibre_manifests: Some(Box::new(move |slot| crate::geolibre::manifests(slot, gl_list_ctx.clone()))),
         geolibre_run: Some(Box::new(move |job, slot| crate::geolibre::run(job, slot, gl_run_ctx.clone()))),
@@ -1502,7 +1509,10 @@ fn keep_app_shortcuts(taken: TakenKeys) -> Result<(), String> {
         // As eframe reads it, Ctrl or ⌘ is egui's command on every platform, so the app's
         // shortcut runs on either and the browser's is kept from both.
         let command = e.ctrl_key() || e.meta_key();
-        if RustGisApp::takes_browser_key(&taken.borrow(), &e.key(), &e.code(), command, e.alt_key(), e.shift_key()) {
+        let (keys, find) = &*taken.borrow();
+        if RustGisApp::takes_browser_key(keys, &e.key(), &e.code(), command, e.alt_key(), e.shift_key())
+            || find.takes(&e.key(), &e.code(), command, e.alt_key(), e.shift_key())
+        {
             e.prevent_default();
         }
     });
