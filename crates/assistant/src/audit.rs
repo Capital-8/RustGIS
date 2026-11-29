@@ -278,20 +278,26 @@ fn redact(v: Value, depth: usize) -> Value {
     match v {
         Value::String(s) => Value::String(redact_bounded(&s)),
         Value::Array(a) if depth < 16 => Value::Array(a.into_iter().map(|x| redact(x, depth + 1)).collect()),
-        Value::Object(o) if depth < 16 => Value::Object(
-            o.into_iter()
-                .map(|(k, x)| {
-                    let sensitive = rustgis_engine::data::address::log_sensitive(&k);
-                    let is_script = k.as_str() == "script";
-                    let safe_k = redact_bounded(&k);
-                    match (sensitive, is_script, x) {
-                        (true, _, _) => (safe_k, json!("[redacted]")),
-                        (false, true, Value::String(s)) => (safe_k, json!(redact_script(&s))),
-                        (false, _, x) => (safe_k, redact(x, depth + 1)),
-                    }
-                })
-                .collect(),
-        ),
+        Value::Object(o) if depth < 16 => {
+            // Two field names alike once redacted: the object is replaced by a marker as a whole,
+            // rather than one value silently overwriting the other.
+            let mut out = serde_json::Map::new();
+            for (k, x) in o {
+                let sensitive = rustgis_engine::data::address::log_sensitive(&k);
+                let is_script = k.as_str() == "script";
+                let safe_k = redact_bounded(&k);
+                let value = match (sensitive, is_script, x) {
+                    (true, _, _) => json!("[redacted]"),
+                    (false, true, Value::String(s)) => json!(redact_script(&s)),
+                    (false, _, x) => redact(x, depth + 1),
+                };
+                if out.contains_key(&safe_k) {
+                    return json!("[redacted field names coincide]");
+                }
+                out.insert(safe_k, value);
+            }
+            Value::Object(out)
+        }
         Value::Array(_) | Value::Object(_) => json!("[too deep]"),
         other => other,
     }
@@ -548,6 +554,11 @@ mod tests {
         assert!(!scrubbed_login.contains(active_secret), "{scrubbed_login}");
         let scrubbed_s3 = redact_string(&format!("could not read {wrapped}"));
         assert!(!scrubbed_s3.contains("rustgis-s3:") && !scrubbed_s3.contains("RGSYNTH_s3_tok_9921"), "{scrubbed_s3}");
+
+        // Two field names alike once the login is taken out: a marker, not one value dropped.
+        let placeholder = redact_string(active_secret);
+        let alike = json!({format!("k-{active_secret}"): 1, format!("k-{placeholder}"): 2});
+        assert_eq!(redact(alike, 0), json!("[redacted field names coincide]"));
 
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_layers", "arguments": {}}});
         let err = json!({

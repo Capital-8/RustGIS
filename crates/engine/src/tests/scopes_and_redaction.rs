@@ -1315,6 +1315,12 @@ fn project_log_scrubs_active_logins_and_s3_wrappers() {
     assert!(!deep_logged.contains(escaped_inner), "deep log_params leaked JSON-escaped quoted login: {deep_logged}");
     assert!(!deep_logged.contains("rustgis-s3:"), "deep log_params leaked s3 wrapper: {deep_logged}");
     assert!(!deep_logged.contains(&s3_tok), "deep log_params leaked wrapped token: {deep_logged}");
+    // Two field names alike once the login is taken out: a marker, not one parameter dropped.
+    let placeholder = crate::render::rustgis_tiles::logins::scrub(&active_secret);
+    let alike =
+        crate::log_params(&json!({"opts": {format!("k-{active_secret}"): 1, format!("k-{placeholder}"): 2}})).into_log_value().to_string();
+    assert!(alike.contains("field names alike"), "colliding scrubbed keys must be said: {alike}");
+
     // A document inside text (JSON in a note or script, read out after the clip) is scrubbed too:
     // only a document passed as a parameter itself is left whole for its size.
     let inner_doc = format!("{{\"pad\": \"{}\", \"key\": \"{quoted_secret}\"}}", "x".repeat(300));

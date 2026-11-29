@@ -77,13 +77,13 @@ pub(crate) fn is_logged(s: &Session, id: &str, params: &Value) -> bool {
 pub(crate) fn kept_params(params: &Value) -> Value {
     // Scrub active logins and S3 wrappers before clipping so a secret spanning LOG_PARAMS_BYTES
     // cannot leave a recognizable prefix behind.
-    let v = redacted(&clip(&scrub_log_value(params.clone(), 0, true), LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0, true));
+    let v = redacted(&clip(&scrub_log_value(params, 0, true), LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0));
     if serde_json::to_vec(&v).map_or(0, |b| b.len()) <= LOG_PARAMS_BYTES {
         return v;
     }
     // Texts shorter; lists as they are (already cut, their "… N items in all" kept); responses
     // already given as their sizes.
-    let clipped = clip(&v, 512, usize::MAX, 0, false);
+    let clipped = clip(&v, 512, usize::MAX, 0);
     if serde_json::to_vec(&clipped).map_or(0, |b| b.len()) <= LOG_PARAMS_BYTES {
         return clipped;
     }
@@ -200,7 +200,7 @@ fn review_value(v: &Value, depth: usize) -> Result<Value, String> {
 }
 
 fn redacted(v: &Value) -> Value {
-    scrub_log_value(crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0, false)
+    scrub_log_value(&crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0, false)
 }
 
 /// Removes active login values and runtime capability wrappers from strings and object keys
@@ -210,21 +210,55 @@ fn scrub_log_text(t: &str) -> String {
     crate::render::rustgis_tiles::logins::scrub(&crate::sources::scrub_s3_wrappers(t))
 }
 
-/// `sized`: a document or a file's contents is left whole, as [`clip`] (which runs next) keeps
-/// only its size, so the size said is the one passed; anywhere else (a document found in text
-/// after the clip, [`redacted`]) it is scrubbed too.
-fn scrub_log_value(v: Value, depth: usize, sized: bool) -> Value {
+/// Room past a bound that a text is cut to before it is scrubbed: far longer than any secret, so
+/// one that crosses the bound is still whole when it is taken out.
+const SCRUB_MARGIN: usize = 256;
+
+/// `v` with active logins and runtime capability wrappers taken out of its texts and field names
+/// ([`scrub_log_text`]). An object two of whose field names come out alike is replaced as a
+/// whole by a marker, so no parameter is dropped without a word.
+///
+/// `sized`, before [`clip`]: what it would keep as a size (a document, a file's contents, a
+/// response) is given as that size here, from the text passed; a text is scrubbed only as far as
+/// clip keeps it, plus [`SCRUB_MARGIN`]; and a list's items past [`LOG_LIST_ITEMS`] stand as
+/// nulls, which keeps its count. So a large parameter is neither copied nor scanned whole.
+/// Otherwise (after the clip, and for JSON read out of text, [`redacted`]) every text is scrubbed.
+fn scrub_log_value(v: &Value, depth: usize, sized: bool) -> Value {
     match v {
-        // A document or a file's contents is kept as its size only ([`clip`]): left whole here, so
-        // the size given is the one passed, not that of the text scrubbed.
-        Value::String(t) if sized && (is_document(&t) || is_base64(&t)) => Value::String(t),
-        Value::String(t) => Value::String(scrub_log_text(&t)),
-        Value::Array(a) if depth < 8 => Value::Array(a.into_iter().map(|x| scrub_log_value(x, depth + 1, sized)).collect()),
+        Value::String(t) if sized && is_document(t) => Value::String(format!("(a document of {} characters)", t.chars().count())),
+        Value::String(t) if sized && is_base64(t) => Value::String(format!("(file contents of {} characters, base64)", t.len())),
+        Value::String(t) if sized && t.chars().nth(LOG_PARAMS_BYTES + SCRUB_MARGIN).is_some() => {
+            Value::String(scrub_log_text(&t.chars().take(LOG_PARAMS_BYTES + SCRUB_MARGIN).collect::<String>()))
+        }
+        Value::String(t) => Value::String(scrub_log_text(t)),
+        Value::Array(a) if depth < 8 => Value::Array(
+            a.iter()
+                .enumerate()
+                .map(|(i, x)| if sized && i >= LOG_LIST_ITEMS { Value::Null } else { scrub_log_value(x, depth + 1, sized) })
+                .collect(),
+        ),
         Value::Object(o) if depth < 8 => {
-            Value::Object(o.into_iter().map(|(k, x)| (scrub_log_text(&k), scrub_log_value(x, depth + 1, sized))).collect())
+            let mut out = serde_json::Map::new();
+            for (k, x) in o {
+                // A field name clip cuts (past 200 characters) is scrubbed as far as it keeps it.
+                let k = if sized && k.chars().nth(200 + SCRUB_MARGIN).is_some() {
+                    scrub_log_text(&k.chars().take(200 + SCRUB_MARGIN).collect::<String>())
+                } else {
+                    scrub_log_text(k)
+                };
+                let x = match x.as_str() {
+                    Some(text) if sized && k == "answer" => Value::String(format!("(a response of {} characters)", text.chars().count())),
+                    _ => scrub_log_value(x, depth + 1, sized),
+                };
+                if out.contains_key(&k) {
+                    return Value::String("[omitted: field names alike once logins were taken out]".into());
+                }
+                out.insert(k, x);
+            }
+            Value::Object(out)
         }
         Value::Array(_) | Value::Object(_) => Value::String("[omitted: nested too deeply]".into()),
-        other => other,
+        other => other.clone(),
     }
 }
 
@@ -504,16 +538,16 @@ fn is_document(t: &str) -> bool {
 }
 
 /// `v` with each text cut to `chars` characters (a key to 200), a text that reads as a document
-/// (JSON or XML past [`DOCUMENT_CHARS`]) or as a file's contents in base64 given as its size, a
-/// response (`answer`) given as its size when `answers`, and each list cut to its first `items`
-/// (and how many there were); nesting past eight levels is left out.
-fn clip(v: &Value, chars: usize, items: usize, depth: usize, answers: bool) -> Value {
+/// (JSON or XML past [`DOCUMENT_CHARS`]) or as a file's contents in base64 given as its size, and
+/// each list cut to its first `items` (and how many there were); nesting past eight levels is left
+/// out. A response (`answer`) is given as its size before this, by [`scrub_log_value`].
+fn clip(v: &Value, chars: usize, items: usize, depth: usize) -> Value {
     match v {
         Value::String(t) if is_document(t) => Value::String(format!("(a document of {} characters)", t.chars().count())),
         Value::String(t) if is_base64(t) => Value::String(format!("(file contents of {} characters, base64)", t.len())),
         Value::String(t) if t.chars().nth(chars).is_some() => Value::String(format!("{}…", t.chars().take(chars).collect::<String>())),
         Value::Array(a) if depth < 8 => {
-            let mut out: Vec<Value> = a.iter().take(items).map(|x| clip(x, chars, items, depth + 1, answers)).collect();
+            let mut out: Vec<Value> = a.iter().take(items).map(|x| clip(x, chars, items, depth + 1)).collect();
             if a.len() > items {
                 out.push(Value::String(format!("… {} items in all", a.len())));
             }
@@ -526,16 +560,7 @@ fn clip(v: &Value, chars: usize, items: usize, depth: usize, answers: bool) -> V
             let mut out = serde_json::Map::new();
             for (k, x) in o {
                 let value = || {
-                    if k.chars().nth(200).is_some() {
-                        Value::String("…".into())
-                    } else if answers
-                        && k == "answer"
-                        && let Some(text) = x.as_str()
-                    {
-                        Value::String(format!("(a response of {} characters)", text.chars().count()))
-                    } else {
-                        clip(x, chars, items, depth + 1, answers)
-                    }
+                    if k.chars().nth(200).is_some() { Value::String("…".into()) } else { clip(x, chars, items, depth + 1) }
                 };
                 out.entry(k.chars().take(200).collect::<String>()).or_insert_with(value);
             }
