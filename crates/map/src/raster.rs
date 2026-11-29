@@ -110,6 +110,11 @@ pub struct RasterLayer {
     /// [`RasterLayer::dropped_unsaid`]).
     #[serde(skip)]
     dropped: Vec<&'static str>,
+    /// The pixels and the file that `embedded` was written from them as, while both are still the
+    /// layer's (see [`RasterLayer::written_file`]): held weakly, so a change to either, which takes
+    /// a new allocation, breaks the pairing.
+    #[serde(skip)]
+    written: Option<(Weak<Raster>, Weak<Vec<u8>>)>,
 }
 
 /// Called once with a cloud-optimised GeoTIFF's overview, or why it couldn't be read.
@@ -253,6 +258,17 @@ impl RasterLayer {
         self.in_place || self.tiled
     }
 
+    /// Whether a read of its pixels is still under way.
+    pub fn is_reading(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// Whether its style is a placeholder until its pixels land: how it draws, by classes or not,
+    /// isn't known yet.
+    pub fn awaits_style(&self) -> bool {
+        self.restyle
+    }
+
     /// Detaches a fully read replacement from the prior opening's pending reads and notices.
     pub fn reset_replacement_read(&mut self) {
         self.read_generation = next_read_generation();
@@ -333,6 +349,7 @@ impl RasterLayer {
             lost_said: false,
             look_lost: None,
             dropped: Vec::new(),
+            written: None,
         })
     }
 
@@ -383,12 +400,31 @@ impl RasterLayer {
             lost_said: false,
             look_lost: None,
             dropped: Vec::new(),
+            written: None,
         }
     }
 
     /// A raster from a file's bytes, kept in the project.
     pub fn from_bytes(raster: Raster, file_name: impl Into<String>, bytes: Vec<u8>) -> RasterLayer {
         Self::from_shared(raster, file_name, Arc::new(bytes))
+    }
+
+    /// A raster with the file [`rustgis_data::raster::geotiff::write_all`] wrote of it (or
+    /// [`rustgis_data::raster::geotiff::write`] of its first band, the same file when that writes every
+    /// band), kept in the project: [`RasterLayer::written_file`] gives that file back while neither
+    /// changes.
+    pub fn from_written(raster: Raster, file_name: impl Into<String>, bytes: Vec<u8>) -> RasterLayer {
+        let mut layer = Self::from_bytes(raster, file_name, bytes);
+        layer.written = layer.data.as_ref().map(Arc::downgrade).zip(layer.embedded.as_ref().map(Arc::downgrade));
+        layer
+    }
+
+    /// The embedded file, when it is the one [`RasterLayer::from_written`] was given for the
+    /// pixels the layer holds now: an export that writes every band writes those same bytes.
+    pub fn written_file(&self) -> Option<&Arc<Vec<u8>>> {
+        let (pixels, file) = self.written.as_ref()?;
+        let (data, embedded) = (self.data.as_ref()?, self.embedded.as_ref()?);
+        (Weak::as_ptr(pixels) == Arc::as_ptr(data) && Weak::as_ptr(file) == Arc::as_ptr(embedded)).then_some(embedded)
     }
 
     /// Keeps the original shared allocation used to decode an uploaded raster.
@@ -421,6 +457,7 @@ impl RasterLayer {
             lost_said: false,
             look_lost: None,
             dropped: Vec::new(),
+            written: None,
         }
     }
 
@@ -465,6 +502,7 @@ impl RasterLayer {
             lost_said: false,
             look_lost: None,
             dropped: Vec::new(),
+            written: None,
         }
     }
 
@@ -765,7 +803,7 @@ impl RasterLayer {
     /// What reading its pixels left out (`Raster::lost`), the first time it is asked for after
     /// they landed, so it is said once: as the layer is added, as its project opens, or when they
     /// land later (the browser).
-    pub fn lost_unsaid(&mut self) -> Vec<String> {
+    pub fn lost_unsaid(&mut self) -> rustgis_data::loss::Notes {
         if self.lost_said {
             // A look applied after the pixels' losses were said: what it asked for that the file
             // hasn't, on its own, not the pixels' losses again.
@@ -896,6 +934,7 @@ impl RasterLayer {
             lost_said: _,
             look_lost: _,
             dropped: _,
+            written: _,
         } = self;
         if *in_place || *tiled || opening.is_some() || read_still.is_some() || self.casts_shadows() {
             return None;
@@ -935,8 +974,8 @@ impl RasterLayer {
     }
 
     /// The light its cast shadows leave on each cell (see [`crate::shadow::light`]), when it is
-    /// drawn as Shaded Relief with shadows. Worked out once per pixels, band, sun, Z factor and
-    /// mask and kept: each owner's latest, and a few of suns left, for going back.
+    /// drawn as Shaded Relief with shadows. Worked out once per pixels, band, sun (its softness
+    /// too), Z factor and mask and kept: each owner's latest, and a few of suns left, for going back.
     /// `owner` is who draws it (its map's and its layer's live identities, see
     /// [`crate::Layer::instance_id`]; a layer's id repeats from map to map): a new sun from the
     /// same owner stops the work
@@ -945,11 +984,13 @@ impl RasterLayer {
     /// export does, this waits for it. The browser, which has one thread, works it out here, for
     /// at most [`crate::shadow::MAX_BROWSER_CELLS`] cells.
     pub fn cast_shadows(&self, wait: bool, owner: (u64, u64), landed: impl FnOnce() + Send + 'static) -> CastShadows {
-        let RasterRenderer::ShadedRelief { azimuth, altitude, shadow, .. } = self.style.renderer else {
+        let RasterRenderer::ShadedRelief { azimuth, altitude, shadow, shadow_softness, .. } = self.style.renderer else {
             return CastShadows::None;
         };
         let finite = azimuth.is_finite() && altitude.is_finite();
-        self.light_grid(Grid::Shadows { azimuth, altitude }, shadow > 0.0 && finite, wait, owner, landed)
+        // The half disc traced, not the setting: none and the default's own value share a grid.
+        let soft_edge = crate::shadow::soft_edge(shadow_softness);
+        self.light_grid(Grid::Shadows { azimuth, altitude, soft_edge }, shadow > 0.0 && finite, wait, owner, landed)
     }
 
     /// The share of the sky each cell sees (see [`crate::shadow::sky`]), when it is drawn as
@@ -1066,7 +1107,7 @@ struct LightKey {
 /// Which grid: the light cast shadows leave for a sun, or the sky seen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grid {
-    Shadows { azimuth: f64, altitude: f64 },
+    Shadows { azimuth: f64, altitude: f64, soft_edge: f64 },
     Sky,
 }
 
@@ -1232,8 +1273,8 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>) {
         drop(LIGHT_HOLD.read().unwrap_or_else(|e| e.into_inner()));
         let threads = rustgis_data::threads::max();
         let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match key.grid {
-            Grid::Shadows { azimuth, altitude } => {
-                crate::shadow::light(&r, key.band, &key.mask, azimuth, altitude, key.z_factor, threads, &work.stop)
+            Grid::Shadows { azimuth, altitude, soft_edge } => {
+                crate::shadow::light(&r, key.band, &key.mask, azimuth, altitude, soft_edge, key.z_factor, threads, &work.stop)
             }
             Grid::Sky => crate::shadow::sky(&r, key.band, &key.mask, key.z_factor, threads, &work.stop),
         }));
@@ -1298,7 +1339,7 @@ impl RasterLayer {
         }
         let mut r = read_path_with(p, subdataset, crs)?;
         if reopening && !r.georeferenced {
-            r.lost.push("it has no coordinates now, though it had them when added: it is drawn at a stand-in place".into());
+            r.lost.push("it has no coordinates now, though it had them when added: it is drawn at a stand-in place");
         }
         Ok(r)
     }
@@ -1421,6 +1462,27 @@ pub fn relief_ambient(ambient: Option<f64>, balanced: bool) -> f64 {
 
 /// The most a balanced Shaded Relief light multiplies a colour by, on slopes facing the sun.
 const BALANCED_MAX: f64 = 1.3;
+
+/// The light haze a Shaded Relief's aerial perspective mixes low ground's colour toward (#3141):
+/// each channel of `#ECECEC`.
+pub const AERIAL_HAZE: f64 = 236.0;
+/// At a cell's full share of aerial perspective (see [`aerial_share`]), how far its light is pulled
+/// toward flat ground's ...
+const AERIAL_LIGHT: f64 = 0.7;
+/// ... and how far its colour is mixed toward [`AERIAL_HAZE`].
+const AERIAL_MIX: f64 = 0.45;
+
+/// The share of a Shaded Relief's aerial perspective a cell gets (#3141): `aerial` (0 to 1) times
+/// `(1 − t)^1.5`, `t` being the cell's height on the layer's stretch (0 at its low end, 1 at its high
+/// end). The power leaves most of the haze to the plains and most of their relief to the middle
+/// heights. 0 for a setting of 0 or less, or not a number; a setting past 1 counts as 1.
+pub fn aerial_share(aerial: f64, t: f64) -> f64 {
+    if aerial.is_nan() || aerial <= 0.0 {
+        return 0.0;
+    }
+    let low = 1.0 - if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    (aerial.min(1.0) * low.powf(1.5)).clamp(0.0, 1.0)
+}
 
 fn is_no_light(v: &f64) -> bool {
     *v == 0.0
@@ -1639,7 +1701,12 @@ pub enum RasterRenderer {
     /// share of the colour a slope turned fully from the sun keeps; none, the default, is
     /// [`relief_ambient`]'s. `balanced` divides the sun's light by its value on flat ground, so flat
     /// ground keeps the ramp's colour and slopes facing the sun brighten (#1977); off, the default,
-    /// lights as before.
+    /// lights as before. `shadow_softness` is half the sun's apparent size its cast shadows are
+    /// traced with, in degrees ([`crate::shadow::SOFT_EDGE_MIN`] to
+    /// [`crate::shadow::SOFT_EDGE_MAX`]): how soft their edges are (#3144); none, the default, is
+    /// [`crate::shadow::SOFT_EDGE`]. `aerial` (0 to 1) is its aerial perspective (#3141): low ground,
+    /// by the cell's height on the layer's stretch, is lit with less contrast and hazed toward
+    /// [`AERIAL_HAZE`] (see [`aerial_share`]); 0, the default, draws it as before.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -1658,6 +1725,10 @@ pub enum RasterRenderer {
         ambient: Option<f64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         balanced: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_softness: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_no_light")]
+        aerial: f64,
     },
 }
 
@@ -2250,10 +2321,22 @@ impl<'a> Colorizer<'a> {
     /// `fill` (0–255, a share of the colour) added for its fill light (its `fill`), and its colour
     /// moved `rock` (0–255) of the way to its rock colour (its `rock`, see [`Rock::share`]).
     pub fn color_lit(&self, vals: &[f32], hillshade: Option<u8>, sky: Option<u8>, fill: Option<u8>, rock: Option<u8>) -> Option<[u8; 4]> {
+        self.unmasked(vals, |vals| self.paint(vals, hillshade, sky, fill, rock, true))
+    }
+
+    /// The colour a colour bar shows for `vals` lit by `hillshade`: [`Colorizer::color`]'s, but a
+    /// Shaded Relief's aerial perspective (#3141) only hazes it, without pulling its light toward
+    /// flat ground's: that lowers the shading's contrast, it isn't a colour of the ramp.
+    pub fn key_color(&self, vals: &[f32], hillshade: Option<u8>) -> Option<[u8; 4]> {
+        self.unmasked(vals, |vals| self.paint(vals, hillshade, None, None, None, false))
+    }
+
+    /// `paint` of `vals`, its masked values as no data.
+    fn unmasked(&self, vals: &[f32], paint: impl Fn(&[f32]) -> Option<[u8; 4]>) -> Option<[u8; 4]> {
         // The renderer masks values as it samples them (they arrive as NaN); this is for other callers.
         let mask = &self.style.mask;
         if mask.is_empty() || !vals.iter().any(|v| mask.hides(*v)) {
-            return self.paint(vals, hillshade, sky, fill, rock);
+            return paint(vals);
         }
         // Masked values are no data. The renderer bands are at most three.
         let mut kept = [f32::NAN; 3];
@@ -2262,10 +2345,20 @@ impl<'a> Colorizer<'a> {
                 *k = *v;
             }
         }
-        self.paint(kept.get(..vals.len().min(3)).unwrap_or(&kept), hillshade, sky, fill, rock)
+        paint(kept.get(..vals.len().min(3)).unwrap_or(&kept))
     }
 
-    fn paint(&self, vals: &[f32], hillshade: Option<u8>, sky: Option<u8>, fill: Option<u8>, rock: Option<u8>) -> Option<[u8; 4]> {
+    /// `pull`: whether aerial perspective pulls the light toward flat ground's (see
+    /// [`Colorizer::key_color`]).
+    fn paint(
+        &self,
+        vals: &[f32],
+        hillshade: Option<u8>,
+        sky: Option<u8>,
+        fill: Option<u8>,
+        rock: Option<u8>,
+        pull: bool,
+    ) -> Option<[u8; 4]> {
         let v0 = *vals.first()?;
         let c = match &self.style.renderer {
             RasterRenderer::Rgb { .. } => {
@@ -2292,7 +2385,7 @@ impl<'a> Colorizer<'a> {
                 }
                 *self.palette.get(i as usize)?
             }
-            RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, .. } => {
+            RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, aerial, .. } => {
                 let h = hillshade.unwrap_or(180) as f64 / 255.0;
                 let base = if ramp.is_some() { *self.ramp_lut.get(self.byte(0, v0) as usize)? } else { [255, 255, 255, 255] };
                 // Steep ground first takes on the rock colour; the light then shades either.
@@ -2308,15 +2401,31 @@ impl<'a> Colorizer<'a> {
                 // Flat ground's hillshade, rounded as the hillshade is: 0 for a sun on the horizon,
                 // which lights no flat ground to balance against, so that is lit as unbalanced.
                 let flat = (255.0 * altitude.clamp(0.0, 90.0).to_radians().sin()).round();
-                let lit = if *balanced && flat > 0.0 {
-                    // The sun's light over its value on flat ground: flat ground keeps the ramp's
-                    // colour, slopes facing the sun brighten.
-                    (a + (1.0 - share) * h * 255.0 / flat).min(BALANCED_MAX)
-                } else {
-                    a + (1.0 - share) * h
+                let light = |h: f64| {
+                    if *balanced && flat > 0.0 {
+                        // The sun's light over its value on flat ground: flat ground keeps the
+                        // ramp's colour, slopes facing the sun brighten.
+                        (a + (1.0 - share) * h * 255.0 / flat).min(BALANCED_MAX)
+                    } else {
+                        a + (1.0 - share) * h
+                    }
                 };
-                let m = |c: u8| (c as f64 * (lit + f)).round().clamp(0.0, 255.0) as u8;
-                [m(base[0]), m(base[1]), m(base[2]), 255]
+                let lit = light(h);
+                // Aerial perspective (#3141): low ground's light is pulled toward flat ground's,
+                // which lowers its contrast, and its colour mixed toward a light haze.
+                let k = aerial_share(*aerial, f64::from(self.byte(0, v0)) / 255.0);
+                if k > 0.0 {
+                    let lit = if pull { lit + (light(flat / 255.0) - lit) * AERIAL_LIGHT * k } else { lit };
+                    let haze = AERIAL_MIX * k;
+                    let m = |c: u8| {
+                        let v = (c as f64 * (lit + f)).clamp(0.0, 255.0);
+                        (v + (AERIAL_HAZE - v) * haze).round().clamp(0.0, 255.0) as u8
+                    };
+                    [m(base[0]), m(base[1]), m(base[2]), 255]
+                } else {
+                    let m = |c: u8| (c as f64 * (lit + f)).round().clamp(0.0, 255.0) as u8;
+                    [m(base[0]), m(base[1]), m(base[2]), 255]
+                }
             }
         };
         (c[3] > 0).then(|| self.enhance(c))
@@ -2602,6 +2711,7 @@ impl RasterLayer {
             lost_said: _,
             look_lost: _,
             dropped: _,
+            written: _,
         } = self;
         let mut out = Vec::new();
         if let Some(p) = path {
@@ -2688,6 +2798,8 @@ mod tests {
             rock: None,
             ambient: None,
             balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
         }
     }
 
@@ -2977,7 +3089,7 @@ mod tests {
     #[test]
     fn a_look_applied_after_the_losses_were_said_says_its_own_alone() {
         let mut r = dem();
-        r.lost.push("its colour table is left out".into());
+        r.lost.push("its colour table is left out");
         let mut rl = RasterLayer::in_place(r, "test://look-later.tif");
         assert_eq!(rl.lost_unsaid(), vec!["its colour table is left out".to_string()]);
         assert!(rl.lost_unsaid().is_empty());
@@ -2988,7 +3100,7 @@ mod tests {
         assert!(rl.lost_unsaid().is_empty());
         // A look applied before they are said is said with them, once.
         let mut r = dem();
-        r.lost.push("its colour table is left out".into());
+        r.lost.push("its colour table is left out");
         let mut rl = RasterLayer::in_place(r, "test://look-first.tif").with_look(AddressLook { bands: vec![9], range: None });
         assert_eq!(rl.lost_unsaid().len(), 2);
         assert!(rl.lost_unsaid().is_empty());
@@ -3217,6 +3329,25 @@ mod tests {
         assert!(missing.data.is_none());
     }
 
+    #[test]
+    fn a_written_file_is_given_back_only_while_its_pixels_and_bytes_are_the_layers() {
+        let r = dem();
+        let bytes = rustgis_data::raster::geotiff::write_all(&r).unwrap();
+        assert!(RasterLayer::from_bytes(r.clone(), "dem.tif", bytes.clone()).written_file().is_none());
+        let written = RasterLayer::from_written(r, "dem.tif", bytes.clone());
+        assert_eq!(written.written_file().map(|b| b.as_slice()), Some(bytes.as_slice()));
+        // A copy shares both, so it gives the file too.
+        assert!(written.clone().written_file().is_some());
+        let mut edited = written.clone();
+        if let Some(band) = edited.data.as_mut().and_then(|d| Arc::make_mut(d).bands.first_mut()) {
+            band.data[0] += 1.0;
+        }
+        assert!(edited.written_file().is_none());
+        let mut replaced = written.clone();
+        replaced.embedded = Some(Arc::new(bytes));
+        assert!(replaced.written_file().is_none());
+    }
+
     /// A plain web address is read as it was before logins: never downloaded whole on reload.
     #[test]
     fn reload_downloads_only_s3_and_login_wrapped_addresses() {
@@ -3259,6 +3390,8 @@ mod tests {
             rock,
             ambient: None,
             balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -3314,6 +3447,8 @@ mod tests {
             rock: None,
             ambient,
             balanced,
+            shadow_softness: None,
+            aerial: 0.0,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -3367,6 +3502,153 @@ mod tests {
         assert_eq!(serde_json::from_str::<RasterRenderer>(&saved).unwrap(), set);
     }
 
+    /// A Shaded Relief over heights 0 to 100 with the stretch on them, so a value is its height on
+    /// the stretch in hundredths.
+    fn heights_relief(renderer: RasterRenderer) -> (Raster, RasterStyle) {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let data = (0..100).map(|i| i as f32).collect();
+        let r = Raster::new("dem", 10, 10, vec![data], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+        let mut style = RasterStyle::default_for(&r);
+        style.stretch = Stretch::Custom { min: 0.0, max: 100.0, bands: None };
+        style.renderer = renderer;
+        (r, style)
+    }
+
+    /// A Shaded Relief with the lights asked for and the rest of the defaults.
+    fn lit_relief(
+        ramp: Option<Ramp>,
+        altitude: f64,
+        ambient: Option<f64>,
+        balanced: bool,
+        rock: Option<Rock>,
+        aerial: f64,
+    ) -> RasterRenderer {
+        RasterRenderer::ShadedRelief {
+            band: 0,
+            ramp,
+            azimuth: 315.0,
+            altitude,
+            z_factor: 1.0,
+            shadow: 0.0,
+            sky: 0.0,
+            fill: 0.0,
+            rock,
+            ambient,
+            balanced,
+            shadow_softness: None,
+            aerial,
+        }
+    }
+
+    /// Without aerial perspective (#3141), its default, a Shaded Relief is painted exactly as before
+    /// it existed: every pixel against the formula main drew with, copied here, over heights, every
+    /// hillshade, the sky, the fill light, rock, ambient, the balanced light, the sun's altitude and
+    /// the brightness. A project from before it reads as none.
+    #[test]
+    fn no_aerial_perspective_paints_as_before() {
+        // Main's Shaded Relief colour before #3141, as it was.
+        let before = |c: &Colorizer, v0: f32, hillshade: Option<u8>, sky: Option<u8>, fill: Option<u8>, rock: Option<u8>| {
+            let RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, .. } = &c.style.renderer else {
+                panic!("a relief")
+            };
+            let h = hillshade.unwrap_or(180) as f64 / 255.0;
+            let base = if ramp.is_some() { *c.ramp_lut.get(c.byte(0, v0) as usize).unwrap() } else { [255, 255, 255, 255] };
+            let base = match (steep, rock) {
+                (Some(steep), Some(share)) if share > 0 => Rgba(base).lerp(steep.color.with_alpha(255), f64::from(share) / 255.0).0,
+                _ => base,
+            };
+            let share = relief_ambient(*setting, *balanced);
+            let a = share * sky.map_or(1.0, |s| f64::from(s) / 255.0);
+            let f = fill.map_or(0.0, |f| f64::from(f) / 255.0);
+            let flat = (255.0 * altitude.clamp(0.0, 90.0).to_radians().sin()).round();
+            let lit =
+                if *balanced && flat > 0.0 { (a + (1.0 - share) * h * 255.0 / flat).min(BALANCED_MAX) } else { a + (1.0 - share) * h };
+            let m = |c: u8| (c as f64 * (lit + f)).round().clamp(0.0, 255.0) as u8;
+            c.enhance([m(base[0]), m(base[1]), m(base[2]), 255])
+        };
+        let (mut painted, lights) = (0, [(None, None, None), (Some(128), Some(40), Some(200)), (Some(0), Some(255), Some(0))]);
+        for ramp in [None, Some(Ramp::Terrain)] {
+            for (ambient, balanced) in [(None, false), (Some(0.4), false), (None, true), (Some(0.8), true)] {
+                for rock in [None, Some(Rock::DEFAULT)] {
+                    for altitude in [0.0, 30.0, 45.0, 89.0] {
+                        for brightness in [0.0, 20.0] {
+                            let (r, mut style) = heights_relief(lit_relief(ramp.clone(), altitude, ambient, balanced, rock, 0.0));
+                            style.brightness = brightness;
+                            let c = Colorizer::new(&style, &r, None);
+                            for v in [0.0, 12.0, 37.5, 50.0, 99.0, 100.0, 140.0, -5.0] {
+                                for h in (0..=255u8).step_by(15).chain([255]).map(Some).chain([None]) {
+                                    for (sky, fill, steep) in lights {
+                                        let want = Some(before(&c, v, h, sky, fill, steep));
+                                        assert_eq!(c.color_lit(&[v], h, sky, fill, steep), want, "{ramp:?} {altitude}° {v} {h:?}");
+                                        painted += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(painted > 50_000, "{painted}");
+    }
+
+    /// Aerial perspective (#3141): low ground on the stretch is lit with less contrast, pulled
+    /// toward flat ground's light, and hazed toward #ECECEC, the more the lower, with a power of 1.5;
+    /// the top of the stretch keeps its relief. A colour bar shows the haze but not the pull.
+    #[test]
+    fn aerial_perspective_hazes_and_flattens_low_ground() {
+        // None for none or not a number, all of it at the bottom of the stretch, none at the top.
+        for (aerial, t, k) in [(0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (f64::NAN, 0.0, 0.0), (0.6, 0.0, 0.6), (0.6, 1.0, 0.0), (2.0, -1.0, 1.0)]
+        {
+            assert_eq!(aerial_share(aerial, t), k, "{aerial} {t}");
+        }
+        assert!((aerial_share(1.0, 0.5) - 0.5f64.powf(1.5)).abs() < 1e-12 && aerial_share(0.6, f64::NAN) == 0.6);
+
+        let grey = |aerial: f64, balanced: bool| {
+            let (r, style) = heights_relief(lit_relief(None, 45.0, None, balanced, None, aerial));
+            move |v: f32, h: u8| Colorizer::new(&style, &r, None).color_lit(&[v], Some(h), None, None, None).map(|c| c[0]).unwrap()
+        };
+        let (none, set) = (grey(0.0, false), grey(0.6, false));
+        // The summit, at the top of the stretch, is drawn as without it, whatever the light.
+        for h in [0u8, 90, 180, 255] {
+            assert_eq!(set(100.0, h), none(100.0, h), "{h}");
+        }
+        // The lowest ground, by the formula: the light pulled 0.7 × 0.6 toward flat ground's, then
+        // the colour 0.45 × 0.6 toward the haze.
+        let flat = (255.0 * 45f64.to_radians().sin()).round() / 255.0;
+        for h in [0u8, 90, 180, 255] {
+            let lit = 0.25 + 0.75 * f64::from(h) / 255.0;
+            let lit = lit + (0.25 + 0.75 * flat - lit) * 0.7 * 0.6;
+            let v = 255.0 * lit;
+            assert_eq!(set(0.0, h), (v + (236.0 - v) * 0.45 * 0.6).round() as u8, "{h}");
+        }
+        // Contrast, between a slope turned from the sun and one facing it, grows with the height,
+        // and is lower than without it everywhere below the top; the low ground is lighter.
+        let contrast = |paint: &dyn Fn(f32, u8) -> u8, v: f32| i32::from(paint(v, 255)) - i32::from(paint(v, 0));
+        let mut last = 0;
+        for v in [0.0, 25.0, 50.0, 75.0] {
+            let c = contrast(&set, v);
+            assert!(c > last && c < contrast(&none, v), "{v}: {c}");
+            assert!(set(v, 0) > none(v, 0), "{v}: lighter");
+            last = c;
+        }
+        // Balanced, flat ground's own hillshade is its light already: only the haze changes it.
+        let balanced = grey(1.0, true);
+        let flat_h = hillshade(&[0.0; 9], 1.0, 1.0, 315.0, 45.0, 1.0);
+        assert_eq!(balanced(0.0, flat_h), (255.0 + (236.0 - 255.0) * 0.45f64).round() as u8);
+
+        // A colour bar's key: the haze, not the pull toward flat ground's light.
+        let (r, style) = heights_relief(lit_relief(Some(Ramp::Terrain), 45.0, None, false, None, 0.6));
+        let c = Colorizer::new(&style, &r, None);
+        let ramp = |v: f32| *c.ramp_lut.get(c.byte(0, v) as usize).unwrap();
+        for v in [0.0f32, 30.0, 100.0] {
+            let k = aerial_share(0.6, f64::from(c.byte(0, v)) / 255.0) * 0.45;
+            let hazed = ramp(v).map(|x| (f64::from(x) + (236.0 - f64::from(x)) * k).round() as u8);
+            assert_eq!(c.key_color(&[v], Some(255)), Some([hazed[0], hazed[1], hazed[2], 255]), "{v}");
+        }
+        assert_eq!(c.key_color(&[100.0], Some(255)), Some(ramp(100.0)), "the top: the ramp itself");
+    }
+
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.
     fn tower(shadow: f64) -> RasterLayer {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 0.0, pixel_width: 30.0, pixel_height: -30.0 };
@@ -3405,6 +3687,21 @@ mod tests {
         if let RasterRenderer::ShadedRelief { shadow, .. } = &mut rl.style.renderer {
             *shadow = 0.3;
         }
+        assert!(matches!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &grid)));
+        // The default softness set by its value traces the same disc: the grid is kept. Another
+        // softness is worked out again (another grid: this tower's shadow is whole under both),
+        // and going back to the default finds its grid kept (#3144).
+        let soften = |rl: &mut RasterLayer, to: Option<f64>| {
+            if let RasterRenderer::ShadedRelief { shadow_softness, .. } = &mut rl.style.renderer {
+                *shadow_softness = to;
+            }
+        };
+        soften(&mut rl, Some(crate::shadow::SOFT_EDGE));
+        assert!(matches!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &grid)));
+        soften(&mut rl, Some(1.0));
+        let CastShadows::Ready(crisp) = rl.cast_shadows(true, (0, 1), || {}) else { panic!("waited for") };
+        assert!(!Arc::ptr_eq(&crisp, &grid), "another softness, another grid");
+        soften(&mut rl, None);
         assert!(matches!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &grid)));
         // Another sun: worked out again, lit from the west now.
         if let RasterRenderer::ShadedRelief { azimuth, .. } = &mut rl.style.renderer {
@@ -3503,7 +3800,7 @@ mod tests {
         // The worker stops and says so (the map draws again), with no grid.
         assert!(landings.recv_timeout(std::time::Duration::from_secs(60)).is_ok(), "landed");
         let work = rl.cast.0.lock().unwrap().first().map(|j| j.work.clone()).unwrap();
-        assert!(work.was_stopped(Grid::Shadows { azimuth: 0.0, altitude: 0.0 }.stopped()));
+        assert!(work.was_stopped(Grid::Shadows { azimuth: 0.0, altitude: 0.0, soft_edge: 0.0 }.stopped()));
         // Asked again, it starts over.
         rl.cast_shadows(false, (0, 1), || {});
         let again = rl.cast.0.lock().unwrap().first().map(|j| j.work.clone()).unwrap();

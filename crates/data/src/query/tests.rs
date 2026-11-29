@@ -66,6 +66,43 @@ fn v(text: &str) -> Value {
     value(&parse(text, &d).unwrap_or_else(|e| panic!("{text}: {e}")), &d, 0, &Env { map_scale: Some(25_000.0), ..Env::default() })
 }
 
+#[test]
+fn number_literals_are_exact_or_refused() {
+    let d = ds();
+    assert_eq!(v("9007199254740993"), Value::Int(9_007_199_254_740_993));
+    assert_eq!(v(&i64::MAX.to_string()), Value::Int(i64::MAX));
+    assert_eq!(v("-9007199254740993"), Value::Int(-9_007_199_254_740_993));
+    assert_eq!(select("pop > 9007199254740993", &d).unwrap(), Vec::<usize>::new());
+    // 2^63, past `i64::MAX`, is a decimal that holds it exactly.
+    assert_eq!(v("9223372036854775808"), Value::Float(9_223_372_036_854_775_808.0));
+    for text in [
+        "9223372036854775809",
+        "99999999999999999999",
+        "9007199254740993.0",
+        "9007199254740993.5",
+        "12345678901234567000.0",
+        "1.2345678901234567891e19",
+        // A fraction that rounds up into the whole number changes it, at any size.
+        "1000000000000000.99",
+        "2.99999999999999999",
+        "99999999999999.99999999",
+        // Zeros written before an exponent count as digits.
+        "100000000000000000000000e1",
+    ] {
+        assert!(parse(text, &d).is_err_and(|e| e.contains("exact") || e.contains("rounded")), "{text}");
+    }
+    assert_eq!(v("0.1"), Value::Float(0.1));
+    assert_eq!(v("2.5"), Value::Float(2.5));
+    assert_eq!(v("1e3"), Value::Int(1000));
+    assert_eq!(v("1.5e3"), Value::Int(1500));
+    assert_eq!(v("1e19"), Value::Float(1e19), "a decimal holds it exactly");
+    assert_eq!(v("1e24"), Value::Float(1e24), "only its written 1 needs holding");
+    // Only whole-number digits are kept from rounding: a fraction past them reads as the nearest decimal.
+    assert_eq!(v("1000000000000000.123456789"), Value::Float(1_000_000_000_000_000.1));
+    assert_eq!(v("9007199254740992.0"), Value::Float(9_007_199_254_740_992.0));
+    assert_eq!(v("0.12345678901234567891"), Value::Float(0.123_456_789_012_345_68));
+}
+
 fn t(s: &str) -> Value {
     Value::Text(s.into())
 }
@@ -905,4 +942,33 @@ fn errors_say_why_they_are_null() {
         assert_eq!(value_or_fault(&e, &odd, row, &Env::default()), (Value::Null, Some(Fault::NotANumber)), "{text}, row {row}");
     }
     assert_eq!(why("sqrt(0)", 0), (Value::Float(0.0), None));
+}
+
+#[test]
+fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
+    let mut d = Dataset::new(
+        "places",
+        GeometryType::None,
+        vec![Field::new("name", FieldType::Text), Field::new("code", FieldType::Text), Field::new("pop", FieldType::Integer)],
+    );
+    d.push(None, vec![Value::Text("California".into()), Value::Text("1".into()), Value::Int(2100)]);
+    d.push(None, vec![Value::Text("İstanbul".into()), Value::Text("1.0".into()), Value::Int(500)]);
+    d.push(None, vec![Value::Text("München".into()), Value::Text("é".into()), Value::Int(230)]);
+    d.push(None, vec![Value::Text("New York".into()), Value::Text("2026-01-01".into()), Value::Null]);
+
+    // Text-to-text equality is case-insensitive ASCII and never parses numbers or dates.
+    assert_eq!(select("name = 'california'", &d).unwrap(), vec![0]);
+    assert_eq!(select("code = '1.0'", &d).unwrap(), vec![1]);
+    assert_eq!(select("code = '1'", &d).unwrap(), vec![0]);
+    assert_eq!(select("code = '2026-01-01T00:00:00Z'", &d).unwrap(), Vec::<usize>::new());
+    // Text against numeric literal still compares numerically.
+    assert_eq!(select("code = 1", &d).unwrap(), vec![0, 1]);
+
+    // LIKE handles ASCII fast-path, ASCII pattern against Unicode text, Unicode pattern, and non-text fields.
+    assert_eq!(select("name LIKE '%york%'", &d).unwrap(), vec![3]);
+    assert_eq!(select("name LIKE '%i%'", &d).unwrap(), vec![0, 1]);
+    assert_eq!(select("code LIKE '_'", &d).unwrap(), vec![0, 2]);
+    assert_eq!(select("name LIKE 'MÜ%'", &d).unwrap(), vec![2]);
+    assert_eq!(select("pop LIKE '21%'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name NOT LIKE '%york%'", &d).unwrap(), vec![0, 1, 2]);
 }
