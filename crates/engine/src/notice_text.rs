@@ -148,6 +148,17 @@ mod tests {
         Ok(())
     }
 
+    /// A QGIS expression quoted cut short is redacted whole first: a secret that starts before the
+    /// 80th character and runs past it isn't left in by halves.
+    #[test]
+    fn a_quoted_expression_is_redacted_before_it_is_cut() {
+        let _session = crate::Session::new(crate::Project::default());
+        let expr = format!("\"name\" = '{}https://e.invalid/d?token=NOT_A_REAL_SECRET_VALUE_PAST_EIGHTY'", "a".repeat(30));
+        let quoted = rustgis_map::qgis::quoted_expression(&expr);
+        assert!(!quoted.contains("NOT_A_R"), "{quoted}");
+        assert!(quoted.starts_with("\"name\" = 'aaa"), "{quoted}");
+    }
+
     #[test]
     fn inserted_names_are_never_read_as_more_placeholders() {
         let text =
