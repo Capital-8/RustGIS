@@ -2694,8 +2694,8 @@ fn merc_to_lonlat(x: f64, y: f64) -> (f64, f64) {
 fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
     let f = |k: &str| e.get(k).and_then(|v| v.as_f64());
     let (x0, y0, x1, y1) = (f("xmin")?, f("ymin")?, f("xmax")?, f("ymax")?);
-    let wkid = e.pointer("/spatialReference/latestWkid").or_else(|| e.pointer("/spatialReference/wkid")).and_then(|w| w.as_i64())?;
-    match wkid {
+    // The first of latestWkid and wkid that RustGIS reads, as a layer's own system is chosen.
+    crate::filegdb::arcgis_codes(e.get("spatialReference")?).find_map(|wkid| match wkid {
         4326 => lonlat_box(x0, y0, x1, y1),
         3857 | 102100 | 102113 | 900913 => {
             let (w, s) = merc_to_lonlat(x0, y0);
@@ -2704,14 +2704,14 @@ fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
         }
         // Another system RustGIS reads: its box converted, its edges followed.
         _ => {
-            let crs = crate::filegdb::crs_of_code(u32::try_from(wkid).ok()?)?;
+            let crs = crate::filegdb::crs_of_code(wkid)?;
             let b = crs.to(crate::raster::Crs::LonLat).ok()?.extent(&rustgis_geom::Extent { min_x: x0, min_y: y0, max_x: x1, max_y: y1 });
             if b.is_empty() {
                 return None;
             }
             lonlat_box(b.min_x.max(-180.0), b.min_y.max(-90.0), b.max_x.min(180.0), b.max_y.min(90.0))
         }
-    }
+    })
 }
 
 /// Whether a cached map service's tiles are Web Mercator's own pyramid (zoom 0 at 156543 m/px).
@@ -5975,6 +5975,14 @@ mod tests {
         let bern = parse("https://x.org/arcgis/rest/services/A/FeatureServer", lv95.as_bytes()).unwrap();
         let [w, so, e, n] = bern.layers[0].bbox.unwrap();
         assert!(w < 7.44 && e > 7.44 && so < 46.95 && n > 46.95 && e - w < 2.0 && n - so < 1.5, "{:?}", bern.layers[0].bbox);
+        // A latestWkid RustGIS doesn't read falls back to the wkid, as a layer's own system does.
+        let newer = lv95.replace(r#"{"wkid": 2056}"#, r#"{"wkid": 2056, "latestWkid": 999999}"#);
+        assert_ne!(newer, lv95);
+        let newer = parse("https://x.org/arcgis/rest/services/A/FeatureServer", newer.as_bytes()).unwrap();
+        assert_eq!(newer.layers[0].bbox, bern.layers[0].bbox);
+        // Web Mercator's old and new codes stay Web Mercator.
+        let [w, so, e, n] = s.layers[0].bbox.unwrap();
+        assert!((w + 8.98).abs() < 0.01 && so.abs() < 1e-9 && (e - 8.98).abs() < 0.01 && (n - 8.94).abs() < 0.01, "{:?}", s.layers[0].bbox);
         // In longitude/latitude, or a system RustGIS doesn't read (said): asked in EPSG:4326.
         // A system given only as WKT has no code to ask for it by: said too.
         for (sr, note) in [

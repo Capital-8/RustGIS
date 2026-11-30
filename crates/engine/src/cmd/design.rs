@@ -2243,14 +2243,17 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
     }
     let kind = if let Some(codes) = p.get("coded").and_then(Json::as_array) {
         // A code its field can't hold as given is refused, not cut to another or left out.
+        // Nor is a list too long, an entry that isn't a pair, or a code that asks for null.
+        super::at_most("coded", "a coded domain", codes, 10_000)?;
         let mut pairs: Vec<(Value, String)> = Vec::new();
-        for c in codes.iter().take(10_000) {
-            let Some(given) = c.get(0) else { continue };
+        for c in codes {
+            let given = c.as_array().and_then(|a| a.first()).ok_or("coded is a list of [code, description] pairs")?;
             let code = super::edit::held_default(&fname, &Value::from_json(given), ty)?;
-            let desc = c.get(1).and_then(Json::as_str).map(String::from).unwrap_or_else(|| code.to_string());
-            if !code.is_null() {
-                pairs.push((code, desc));
+            if code.is_null() {
+                return Err(format!("coded: a code for '{fname}' can't be null"));
             }
+            let desc = c.get(1).and_then(Json::as_str).map(String::from).unwrap_or_else(|| code.to_string());
+            pairs.push((code, desc));
         }
         if pairs.is_empty() {
             return Err("coded is a list of [code, description] pairs".into());

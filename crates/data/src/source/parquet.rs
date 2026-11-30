@@ -2200,6 +2200,13 @@ const MAX_VECTOR_VALUES: usize = if cfg!(target_arch = "wasm32") { 8 << 20 } els
 /// extent needs. Fails with [`remote::NEED`] until the bytes it needs are fetched (run it with
 /// [`remote::drive`]).
 pub fn read_vectors(file: &Arc<Remote>, extent: &Extent, column: &str, max_groups: usize, max_points: usize) -> Result<Vectors> {
+    read_vectors_with(file, extent, column, (max_groups, max_points), MAX_GROUP_ROWS)
+}
+
+/// [`read_vectors`], reading at most `group_rows` rows of a row group: a group with more is an
+/// error, not one whose last rows' points are quietly left out.
+fn read_vectors_with(file: &Arc<Remote>, extent: &Extent, column: &str, limits: (usize, usize), group_rows: usize) -> Result<Vectors> {
+    let (max_groups, max_points) = limits;
     let reader = remote_reader(file)?;
     let md = reader.metadata();
     let schema = md.file_metadata().schema_descr();
@@ -2225,7 +2232,13 @@ pub fn read_vectors(file: &Arc<Remote>, extent: &Extent, column: &str, max_group
     let mut hit = 0usize;
     for &g in &groups {
         let rg = reader.get_row_group(g).map_err(err)?;
-        let rows = usize::try_from(rg.metadata().num_rows()).unwrap_or(0).min(MAX_GROUP_ROWS);
+        let declared = rg.metadata().num_rows();
+        if declared > group_rows as i64 {
+            return Err(DataError::Format(format!(
+                "GeoParquet: row group {g} has {declared} rows, more than the {group_rows} read from one"
+            )));
+        }
+        let rows = usize::try_from(declared).unwrap_or(0);
         let geoms = read_bytes(rg.as_ref(), geom, &vec![true; rows], &Budget::new(*decoded, g))?;
         let inside: Vec<(usize, (f64, f64))> = geoms
             .iter()
@@ -2254,7 +2267,7 @@ pub fn read_vectors(file: &Arc<Remote>, extent: &Extent, column: &str, max_group
     let mut out = Vectors::default();
     for (g, inside) in &found {
         let rg = reader.get_row_group(*g).map_err(err)?;
-        let rows = usize::try_from(rg.metadata().num_rows()).unwrap_or(0).min(MAX_GROUP_ROWS);
+        let rows = usize::try_from(rg.metadata().num_rows()).unwrap_or(0).min(group_rows);
         let mut take = vec![false; rows];
         for (r, _) in inside {
             if let Some(t) = take.get_mut(*r) {
@@ -3247,6 +3260,46 @@ mod tests {
         assert!(error.contains("more than the column chunk's 299"), "{error}");
         let error = checked_in(page(), 0, 300, 2399).unwrap_err().to_string();
         assert!(error.contains("the 2399 bytes the decoded-column budget has left"), "{error}");
+    }
+
+    /// A row group with more rows than a vector read takes is refused, naming the group and both
+    /// counts, not read short; one within it gives every point in the extent.
+    #[test]
+    fn read_vectors_refuses_a_group_it_cant_read_whole() {
+        use arrow_array::types::Float32Type;
+        use arrow_array::{ArrayRef, BinaryArray, ListArray, RecordBatch};
+        use arrow_schema::{DataType, Field as AField, Schema};
+        let points: Vec<Vec<u8>> = [(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]
+            .iter()
+            .map(|&(x, y)| crate::wkb::encode(&crate::Geometry::Point(rustgis_geom::Coord::new(x, y))))
+            .collect();
+        let geometry: ArrayRef = Arc::new(BinaryArray::from_iter_values(points.iter()));
+        let embedding: ArrayRef =
+            Arc::new(ListArray::from_iter_primitive::<Float32Type, _, _>((0..3).map(|i| Some(vec![Some(i as f32), Some(1.0)]))));
+        let item = Arc::new(AField::new("item", DataType::Float32, true));
+        let schema = Arc::new(Schema::new(vec![
+            AField::new("geometry", DataType::Binary, false),
+            AField::new("embedding", DataType::List(item), true),
+        ]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![geometry, embedding]).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let url = "https://test.example/vectors-group-cap.parquet";
+        remote::testing::serve(url, bytes);
+        let everywhere = Extent::new(-180.0, -90.0, 180.0, 90.0);
+        let read = |group_rows: usize| {
+            remote::drive_blocking(
+                remote::file(url),
+                Arc::new(move || read_vectors_with(&remote::file(url), &everywhere, "embedding", (10, 10), group_rows)),
+            )
+        };
+        let error = read(2).unwrap_err().to_string();
+        assert!(error.contains("row group 0 has 3 rows, more than the 2 read from one"), "{error}");
+        let v = read(3).unwrap();
+        assert_eq!(v.points, [(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]);
+        assert_eq!((v.dims, v.values.len()), (2, 6));
     }
 
     /// The layout `delta_stream` reads agrees with a real writer's: the count and the end of the

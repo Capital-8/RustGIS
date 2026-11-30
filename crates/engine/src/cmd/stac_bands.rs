@@ -71,7 +71,7 @@ mod desktop {
     use serde_json::{Value, json};
 
     use super::super::layer::{WindowAsked, WindowRaster};
-    use super::super::workflows::{Made, Then, Work};
+    use super::super::workflows::{Work, made_noted, noted};
     use crate::Session;
     use crate::render::rustgis_tiles::stac::{self, bands as sb};
 
@@ -172,7 +172,9 @@ mod desktop {
         Ok(Box::new(move || {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let (made, notes) = read_and_stack(&name, &channels, &picked, &hrefs, bbox, cell, anonymous)?;
-            made_saying(made, notes, json!({"bands": channels, "bbox": bbox}))
+            made_noted(made, notes, json!({"bands": channels, "bbox": bbox}), |layer| {
+                layer.style.renderer = RasterRenderer::Rgb { red: 0, green: 1, blue: 2 };
+            })
         }))
     }
 
@@ -691,30 +693,6 @@ mod desktop {
             b.name = c.clone();
         }
         Ok((raster, notes))
-    }
-
-    /// The made raster, kept as a GeoTIFF and drawn as red, green and blue, with what to say of it
-    /// once it is added (by its name on the map) and what the command answers besides.
-    fn made_saying(raster: Raster, notes: Vec<Note>, extra: Value) -> Result<Made, String> {
-        // The encode is one step with no look inside it: Cancel is looked at before it.
-        rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let bytes = rustgis_data::raster::geotiff::write_all(&raster).map_err(|e| e.to_string())?;
-        let name = raster.name.clone();
-        let mut layer = RasterLayer::from_written(raster, format!("{name}.tif"), bytes);
-        layer.style.renderer = RasterRenderer::Rgb { red: 0, green: 1, blue: 2 };
-        let then = noted(name.clone(), notes);
-        Ok(super::super::workflows::made_layer(name, layer, Some(extra), Some(then)))
-    }
-
-    /// What to say of a made layer once it is added: each note, by the layer's name on the map.
-    fn noted(name: String, notes: Vec<Note>) -> Then {
-        Box::new(move |s: &mut Session, v: &mut Value| {
-            let id = v.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
-            let added = id.and_then(|id| s.map().layer(id)).map_or(name, |l| l.name.clone());
-            for note in notes {
-                s.say(note.prefixed(&added));
-            }
-        })
     }
 }
 

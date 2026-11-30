@@ -163,8 +163,7 @@ pub(crate) fn output_with_budget(
     run(c, timeout, what, workspace, None)
 }
 
-/// The most of a program's standard output, and of its standard error, that is kept.
-const PIPE_LIMIT: u64 = 64 << 20;
+use crate::process::PIPE_LIMIT;
 
 fn run(
     mut c: Command,
@@ -197,18 +196,10 @@ fn run(
             return Err(e);
         }
     }
-    // Keeps the first `PIPE_LIMIT` bytes and reads the rest into the void, so a program that prints
-    // without end can't fill the memory, and can't block on a full pipe either.
-    let drain = |p: Option<Box<dyn Read + Send>>| {
-        std::thread::Builder::new().spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = p {
-                let _ = p.by_ref().take(PIPE_LIMIT).read_to_end(&mut buf);
-                let _ = std::io::copy(&mut p, &mut std::io::sink());
-            }
-            buf
-        })
-    };
+    // Keeps the first `PIPE_LIMIT` bytes of each, so a program that prints without end can't
+    // fill the memory, and can't block on a full pipe either.
+    let drain =
+        |p: Option<Box<dyn Read + Send>>| crate::process::drain_bounded(p.unwrap_or_else(|| Box::new(std::io::empty())), PIPE_LIMIT);
     let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     // No thread to read its output with: the program is stopped, as without one to write with.
@@ -257,8 +248,8 @@ fn run(
             return Err(e);
         }
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let (stdout, _) = out.join().unwrap_or_default();
+    let (stderr, _) = err.join().unwrap_or_default();
     Ok(std::process::Output { status, stdout, stderr })
 }
 
