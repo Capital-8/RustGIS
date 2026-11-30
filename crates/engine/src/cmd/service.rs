@@ -637,6 +637,22 @@ pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usi
 /// `service.add`, and `layer.addUrl` with `"service": true` with no app to leave it to (#1144).
 #[cfg(not(target_arch = "wasm32"))]
 #[expect(clippy::too_many_arguments, reason = "the two adds differ in each of them")]
+/// Whether a fetch's error `e` is the server's refusal, an HTTP status of 400 to 599, the
+/// address it may be prefixed with (`<address>: http status: 400`) set aside.
+fn server_refused(e: &str) -> bool {
+    std::iter::once(e)
+        .chain(e.match_indices(": ").filter_map(|(at, sep)| e.get(at + sep.len()..)))
+        .find_map(cache::http_status)
+        .is_some_and(|status| (400..=599).contains(&status))
+}
+
+/// Whether `bytes` are an OWS or WFS 1.0 exception report (not GML, which a server ignoring the
+/// JSON output format would send), told by their first kilobyte.
+pub(crate) fn is_exception_report(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(bytes.get(..1024).unwrap_or(bytes));
+    head.trim_start().starts_with('<') && head.contains("ExceptionReport")
+}
+
 pub(crate) fn add_service_layer(
     s: &mut Session,
     p: &Value,
@@ -659,14 +675,12 @@ pub(crate) fn add_service_layer(
     // A WFS type asked in its own system that the server refuses (an error, or an exception
     // report where features were expected) is asked once more in EPSG:4326, as before RustGIS
     // asked types in their own system, and that is said.
+    // Only the server's own refusal: an HTTP error status, or an exception report. A cancel, a
+    // timeout, an answer past the download cap or an address refused here would fail again (or
+    // was asked to stop), so it isn't asked a second time.
     let refused = |r: &Result<(Downloaded, Drawing), String>| match r {
-        Err(_) => true,
-        // An OWS or WFS 1.0 exception report (not GML, which a server ignoring the JSON output
-        // format would send).
-        Ok((Downloaded::Bytes(b), _)) => {
-            let head = String::from_utf8_lossy(&b[..b.len().min(1024)]);
-            head.trim_start().starts_with('<') && head.contains("ExceptionReport")
-        }
+        Err(e) => server_refused(e),
+        Ok((Downloaded::Bytes(b), _)) => is_exception_report(b),
         Ok(_) => false,
     };
     let fallback = rustgis_data::ogc::wfs_lonlat_fallback(url).filter(|_| refused(&first));
@@ -2090,6 +2104,29 @@ fn fetch_records(url: &str, _: &str, _: Reach, _: bool) -> Result<(Vec<u8>, Reac
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// A WFS type is asked again in degrees only on the server's refusal (an error status, its
+    /// address set aside, or an exception report), never after a timeout, a cancel, an answer
+    /// past the cap or an address refused here.
+    #[test]
+    fn only_a_servers_refusal_asks_a_wfs_type_again() {
+        for refusal in ["http status: 400", "https://x.org/wfs?a=1: http status: 500", "HTTP 404"] {
+            assert!(server_refused(refusal), "{refusal}");
+        }
+        for other in [
+            "https://x.org/wfs?a=1: the pages took too long",
+            "cancelled",
+            "https://x.org/wfs?a=1: larger than RustGIS downloads (512 MB)",
+            "https://x.org/wfs?a=1: a public address can't lead to a local one",
+            "http status: 302",
+            "https://x.org/400: refused",
+        ] {
+            assert!(!server_refused(other), "{other}");
+        }
+        assert!(is_exception_report(br#"<?xml version="1.0"?><ows:ExceptionReport/>"#));
+        assert!(!is_exception_report(br#"<wfs:FeatureCollection/>"#));
+        assert!(!is_exception_report(b""));
+    }
 
     /// Every fallback to the standard tile address off the frame is said (AGENTS.md, Never silent):
     /// a list leading on past two documents, a template refused, a document address refused. A

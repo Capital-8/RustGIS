@@ -629,9 +629,10 @@ pub trait FeatureSource: Send + Sync {
     fn field_range(&self, _field: &str) -> Option<(f64, f64)> {
         None
     }
-    /// Whether the source holds more features than the `n` read, asked of it when its count
-    /// ([`SourceInfo::count`]) may be wrong and it can tell without reading them all (a
-    /// GeoPackage's kept count, #2898); `None` when its count is taken as it is, or it can't tell.
+    /// Whether the source holds more features than the `n` read, where it can tell without reading
+    /// them all and its [`SourceInfo::count`] may be wrong (a GeoPackage's kept count, #2898).
+    /// Asked of every source by `SourceLayer::holds_only`; `None` when its count is taken as it
+    /// is, or it can't tell.
     fn holds_more_than(&self, _n: u64) -> Option<bool> {
         None
     }

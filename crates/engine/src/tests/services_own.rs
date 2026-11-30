@@ -98,6 +98,12 @@ fn a_wfs_type_whose_system_is_refused_is_asked_in_degrees() {
         r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[7.44,46.95]}}]}"#,
     );
     let mut s = Session::new(Project::default());
+    // Downloaded by the app (the browser, a plugin): the refusal is said, with the address in
+    // degrees to add instead, not read as a broken file.
+    s.downloaded.push((21, refusal.as_bytes().to_vec()));
+    let e = s.run("layer.addDownload", &json!({"id": 21, "url": url, "name": "Towns", "service": true})).unwrap_err();
+    assert!(e.starts_with("Towns: the server refused its own system (EPSG:2056") && e.contains("asked for in EPSG:4326 instead"), "{e}");
+    assert!(e.contains("SRSNAME=EPSG:4326"), "{e}");
     s.run("service.add", &json!({"url": format!("{}/refuses", server.base), "layer": "towns", "text": text, "name": "Towns"})).unwrap();
     assert_eq!(first_point(&s, "Towns"), (Crs::LonLat, 7.44, 46.95));
     let said = notices(&s);
@@ -294,17 +300,18 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
         }
         assert!(s.run("layer.addDownload", &q).is_err(), "{crs:?}");
     }
-    // A coverageCrs that isn't usable leaves it to the address; a usable one comes first.
+    // A coverageCrs that isn't usable leaves it to the address too.
     s.downloaded.push((14, tiff.clone()));
     let added = s
         .run("layer.addDownload", &json!({"id": 14, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:4326"}))
         .unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);
+    // The address's system comes before another given: the answer is in the one asked for.
     s.downloaded.push((15, tiff.clone()));
     let added = s
         .run("layer.addDownload", &json!({"id": 15, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:21781"}))
         .unwrap();
-    assert_eq!(crs_of(&s, &added["layer"]), Crs::from_epsg(21781).unwrap());
+    assert_eq!(crs_of(&s, &added["layer"]), lv95);
     // Added by address, as the command line adds service.coverage's address: the address says
     // the system, or coverageCrs does.
     let added = s.run("layer.addUrl", &json!({"url": get, "name": "By address", "coverage": true})).unwrap();
