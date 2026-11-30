@@ -534,7 +534,7 @@ fn left_linked<'a>(what: &str, maps: impl IntoIterator<Item = &'a Map>) -> Optio
     let names: Vec<&str> = maps
         .into_iter()
         .flat_map(|m| {
-            let layers = m.layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str());
+            let layers = m.layers.iter().filter(|l| l.left_linked()).map(|l| l.name.as_str());
             layers.chain(m.tiles.iter().filter(|t| t.archive_file().is_some()).map(|t| t.name.as_str()))
         })
         .collect();
@@ -1088,10 +1088,11 @@ pub(super) fn layer_template(s: &mut Session, p: &Value) -> CmdResult {
     };
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(title);
     let mut ds = Dataset::new(name, gt, fields);
-    // Held in the project's coordinate system, when it has one (#2032 C3a).
+    // Held in the project's coordinate system, when it has one (#2032 C3a), named as its own
+    // unless that is longitude/latitude, which a dataset names as none (`Dataset::crs`).
     // One that doesn't convert to longitude/latitude, which the map draws through, is said.
     if let Some(crs) = s.project.coordinate_system
-        && let Err(e) = ds.hold_as(crs, Some(crs))
+        && let Err(e) = ds.hold_as(crs, (crs != rustgis_data::raster::Crs::LonLat).then_some(crs))
     {
         s.notify(format!("Layer '{name}' is held in longitude/latitude, not the project's coordinate system: {e}"), false);
     }

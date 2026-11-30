@@ -564,6 +564,13 @@ impl Layer {
         p.filter(|p| paths::is_local(p))
     }
 
+    /// Whether the layer still needs a local file outside the project: its linked file
+    /// ([`Layer::linked_file`]), or the GeoPackage it was opened from for editing, which Save Edits
+    /// writes back to. A package or layer file that holds the layer says so.
+    pub fn left_linked(&self) -> bool {
+        self.linked_file().is_some() || self.gpkg.as_ref().is_some_and(|g| paths::is_local(&g.path))
+    }
+
     /// The dataset within the linked container.
     pub fn linked_table(&self) -> Option<&str> {
         self.raster.as_ref().and_then(|r| r.subdataset.as_deref()).or_else(|| {

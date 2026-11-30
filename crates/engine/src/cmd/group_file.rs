@@ -147,7 +147,7 @@ pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Resu
     }
     let mut budget = super::items::MAX_EMBED;
     let layers: Vec<Layer> = layers.into_iter().map(|l| super::items::embed_layer(l, &mut budget)).collect();
-    let linked: Vec<&str> = layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str()).collect();
+    let linked: Vec<&str> = layers.iter().filter(|l| l.left_linked()).map(|l| l.name.as_str()).collect();
     let linked = super::items::linked_said("Save Layer File", "the layer file", &linked);
     let name = groups.first().map(|g| g.name.clone()).unwrap_or_default();
     let bytes = super::items::durable_bytes_with(s, layers, |layers| crate::project::group_file_within(&groups, layers, out))?;

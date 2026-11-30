@@ -58,6 +58,28 @@ impl NoticeText {
         })
     }
 
+    /// One notice for `total` layers whose definition query no longer reads, naming the given
+    /// `details` (callers keep at most five) and counting the rest as "1 more layer" or
+    /// "{count} more layers". `None` when no layer failed.
+    pub(crate) fn unreadable_queries(total: usize, details: Vec<Self>) -> Option<Self> {
+        if total == 0 {
+            return None;
+        }
+        let more = total.saturating_sub(details.len());
+        let mut layers = Self::list(details);
+        if more == 1 {
+            layers = Self::format("{layers}; 1 more layer", [("layers", layers)]);
+        } else if more > 1 {
+            layers = Self::format("{layers}; {count} more layers", [("layers", layers), ("count", more.to_string().into())]);
+        }
+        let key = if total == 1 {
+            "{count} layer with an unreadable definition query; reading without that query: {layers}"
+        } else {
+            "{count} layers with unreadable definition queries; reading without those queries: {layers}"
+        };
+        Some(Self::format(key, [("count", total.to_string().into()), ("layers", layers)]))
+    }
+
     /// Renders trusted templates through the front end's formatter; literal data bypasses it.
     pub(crate) fn render(&self, format: &impl Fn(&str, &[(&str, &str)]) -> String) -> String {
         match self {
