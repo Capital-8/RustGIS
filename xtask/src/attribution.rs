@@ -5,7 +5,9 @@
 //! not by any rule that a program could apply to every file, so this checks the classes the rule
 //! names: images, icons and fonts. A file is covered when a backticked path in `ATTRIBUTION.md`
 //! (one with a `/`) names it, names a directory above it (a trailing `/` is optional), or matches
-//! it as a pattern, in which `*` stands for any characters, `/` included. A bare file name (or a
+//! it as a pattern, in which `*` stands for any characters, `/` included. In a row that ends in `/`
+//! (a directory), a `*` stands for one level instead: `crates/*/fixtures/` covers
+//! `crates/x/fixtures/a/b.png`, not `crates/x/y/fixtures/a.png`. A bare file name (or a
 //! pattern with no `/`) covers only a file at the repository root, so a row can't cover a
 //! same-named file somewhere else.
 
@@ -59,10 +61,13 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
         .filter(|f| is_asset(f))
         .filter(|f| {
             !named.iter().any(|(n, path, dir)| {
-                // A directory with a `*` in it (`crates/*/fixtures/`) covers what is below it too;
-                // a file pattern (`assets/fonts/*.otf`) doesn't.
-                if *path {
-                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || (*dir && below(n, f))
+                // A directory row (`icons/`, `crates/*/fixtures/`) covers what is below it, its
+                // `*`s one level each; a path or pattern without the `/` (`assets/fonts/*.otf`)
+                // covers what it matches, and what is below it when it names a directory.
+                if *dir {
+                    below(n, f)
+                } else if *path {
+                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f)
                 } else {
                     !f.contains('/') && wildcard(n, f)
                 }
@@ -167,6 +172,9 @@ mod tests {
         assert_eq!(uncovered(&["assets/fonts/x.otf/a.png"], TABLE), vec!["assets/fonts/x.otf/a.png"]);
         // A directory row's `*` stands for one level, not for a path below another directory.
         assert_eq!(uncovered(&["crates/x/y/fixtures/a.png"], TABLE), vec!["crates/x/y/fixtures/a.png"]);
+        let ending_in_a_star = "| All of a crate's top level (`crates/*/`) | us | MIT |\n";
+        assert_eq!(uncovered(&["crates/a/b.png", "crates/a/b/c.png"], ending_in_a_star), Vec::<&str>::new());
+        assert_eq!(uncovered(&["crates/a.png"], ending_in_a_star), vec!["crates/a.png"]);
     }
 
     #[test]
