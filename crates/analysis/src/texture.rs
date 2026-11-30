@@ -27,8 +27,9 @@ pub const PAD: usize = 64;
 const BLOCK_CELLS: usize = 1 << 16;
 
 /// The most padded cells a model may take: the column pass holds two padded grids of complex
-/// 32-bit numbers at once, 32 bytes a padded cell, against the 16 bytes a cell that
-/// [`max_pixels`] plans.
+/// 32-bit numbers at once, 8 bytes a padded cell each and 16 for both, the whole of the 16 bytes a
+/// cell that [`max_pixels`] plans: half as many leaves room for the model, the output and the
+/// percentiles' copy beside them.
 fn max_padded_cells() -> usize {
     max_pixels() / 2
 }
@@ -59,7 +60,7 @@ pub fn texture(r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
 /// Three passes, each by blocks of rows on the threads: the padded model is read and its rows transformed;
 /// each column is transformed, filtered and transformed back; then each row of the model is
 /// transformed back. Beyond the model and the output, it holds two padded grids of complex
-/// 32-bit numbers (16 bytes a padded cell each, 32 for both), the first only until the columns
+/// 32-bit numbers (8 bytes a padded cell each, 16 for both), the first only until the columns
 /// are taken from it; [`max_padded_cells`] plans for both.
 pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
     if !(alpha.is_finite() && alpha > 0.0) {
@@ -219,7 +220,7 @@ mod tests {
         assert_eq!(padded_size(100, 40, at), Some((pw, ph)));
         assert_eq!(padded_size(100, 40, at - 1), None);
         assert_eq!(padded_size(usize::MAX, 1, at), None, "a side past the limit isn't padded");
-        assert_eq!(max_padded_cells(), max_pixels() / 2, "two grids of 16 bytes a cell against max_pixels' 16");
+        assert_eq!(max_padded_cells(), max_pixels() / 2, "two grids of 8 bytes a cell, and room beside them, against max_pixels' 16");
     }
 
     /// A `width × height` grid of 30 m × 20 m cells in UTM 23S, each `z(col, row)`, -9999 its no-data.

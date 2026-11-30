@@ -205,7 +205,7 @@ fn output_until(mut c: Command, stop: &dyn Fn() -> Option<String>) -> Result<Out
     let (stdout, cut) = out_reader.join().map_err(|_| "the program's output couldn't be read".to_string())?;
     // What it prints is read as manifests and tool output: a part of it is no answer.
     if cut {
-        return Err(format!("the GeoLibre runner printed more than {PIPE_LIMIT} bytes"));
+        return Err(format!("the GeoLibre runner's output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes"));
     }
     let (stderr, cut) = err_reader.join().unwrap_or_default();
     // Its messages are only shown: kept to the limit, and said to be cut.

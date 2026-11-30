@@ -711,7 +711,7 @@ impl FeatureSource for ParquetSource {
                 let declared = u64::try_from(md.row_group(g).num_rows()).unwrap_or(0);
                 if declared > self.group_rows as u64 {
                     return Err(DataError::Format(format!(
-                        "GeoParquet: row group {g} has {declared} rows, more than the {} read from one",
+                        "GeoParquet: row group {g} has {declared} rows, more than the {} read from one: write it again with smaller row groups",
                         self.group_rows
                     )));
                 }
@@ -990,7 +990,7 @@ impl FeatureSource for ParquetSource {
             let readable = self.rows_in(md, g);
             if declared > self.group_rows as u64 {
                 return Err(DataError::Format(format!(
-                    "GeoParquet: row group {g} has {declared} rows, more than the {} read from one",
+                    "GeoParquet: row group {g} has {declared} rows, more than the {} read from one: write it again with smaller row groups",
                     self.group_rows
                 )));
             }

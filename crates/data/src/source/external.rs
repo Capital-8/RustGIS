@@ -252,7 +252,9 @@ fn run(
     let (stderr, err_cut) = err.join().unwrap_or_default();
     // Its output is parsed: a part of it is no answer. Its messages are only shown: cut, and said.
     if out_cut {
-        return Err(std::io::Error::other(format!("{what} printed more than {PIPE_LIMIT} bytes")));
+        return Err(std::io::Error::other(format!(
+            "{what}'s output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes"
+        )));
     }
     let stderr = crate::process::marked_cut(stderr, err_cut, PIPE_LIMIT);
     Ok(std::process::Output { status, stdout, stderr })
@@ -598,7 +600,10 @@ mod tests {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "head -c 100000000 /dev/zero; head -c 70000000 /dev/zero >&2; echo done >&2"]);
         let e = output(c, std::time::Duration::from_secs(120), "printer").unwrap_err();
-        assert!(e.to_string().contains(&format!("printer printed more than {PIPE_LIMIT} bytes")), "{e}");
+        assert!(
+            e.to_string().contains(&format!("printer's output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes")),
+            "{e}"
+        );
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "echo small; head -c 70000000 /dev/zero >&2"]);
         let out = output(c, std::time::Duration::from_secs(120), "printer").unwrap();

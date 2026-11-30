@@ -67,11 +67,11 @@ mod desktop {
 
     use rustgis_data::loss::{LossCode, Note};
     use rustgis_data::raster::Raster;
-    use rustgis_map::{Ramp, RasterLayer, RasterRenderer, Stretch};
+    use rustgis_map::{Ramp, RasterRenderer, Stretch};
     use serde_json::{Value, json};
 
     use super::super::layer::{WindowAsked, WindowRaster};
-    use super::super::workflows::{Work, made_noted, noted};
+    use super::super::workflows::{Work, made_noted};
     use crate::Session;
     use crate::render::rustgis_tiles::stac::{self, bands as sb};
 
@@ -226,22 +226,12 @@ mod desktop {
             }
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let raster = rustgis_analysis::rasterops::derive(&stacked, &name, vec![band])?;
-            let then = noted(raster.name.clone(), notes);
-            // The encode below is one step with no look inside it: Cancel is looked at before it.
-            rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let bytes = rustgis_data::raster::geotiff::write_all(&raster).map_err(|e| e.to_string())?;
-            let layer_name = raster.name.clone();
-            let mut layer = RasterLayer::from_written(raster, format!("{layer_name}.tif"), bytes);
             // Drawn in colour over the range the index means something in, not grey over this window's own.
             let (ramp, min, max) = index_look(id);
-            layer.style.renderer = RasterRenderer::Stretch { band: 0, ramp, invert: false };
-            layer.style.stretch = Stretch::Custom { min, max, bands: None };
-            Ok(super::super::workflows::made_layer(
-                layer_name,
-                layer,
-                Some(json!({"index": id, "bands": wanted, "bbox": bbox})),
-                Some(then),
-            ))
+            made_noted(raster, notes, json!({"index": id, "bands": wanted, "bbox": bbox}), |layer| {
+                layer.style.renderer = RasterRenderer::Stretch { band: 0, ramp, invert: false };
+                layer.style.stretch = Stretch::Custom { min, max, bands: None };
+            })
         }))
     }
 
