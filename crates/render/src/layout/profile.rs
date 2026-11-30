@@ -529,7 +529,8 @@ pub(super) fn profile_title_fit(title: &str, [first, second]: [&str; 2], start: 
 /// (its own notice says why: [`profile_note`]).
 pub(super) fn profile_title_cut(layout: &Layout, maps: &[Map], p: &Profile, r: Rect, ppp: f32) -> bool {
     let title = p.title.trim();
-    if title.is_empty() || !p.side.is_horizontal() {
+    // A title in a transparent ink draws nothing to cut, as a text without ink.
+    if title.is_empty() || !p.side.is_horizontal() || p.color.unwrap_or(INK).a() == 0 {
         return false;
     }
     let Ok((samples, section)) = profile_samples(layout, maps, p) else { return false };

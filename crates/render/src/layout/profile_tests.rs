@@ -517,4 +517,9 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
     assert!(losses.iter().any(|loss| loss.id == id && loss.below_box && loss.left_out == 0), "{losses:?}");
     let notice = clipped_text_notice(&l, &clipped_text(&l, &maps, 96.0, &info)).expect("said");
     assert!(notice.contains("make the profile longer or its title shorter"), "{notice}");
+    // In a transparent ink it draws nothing, and nothing is said cut.
+    if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
+        p.color = Some(Rgba::new(0, 0, 0, 0));
+    }
+    assert!(text_losses(&l, &maps, 96.0, &info).is_empty(), "{:?}", text_losses(&l, &maps, 96.0, &info));
 }

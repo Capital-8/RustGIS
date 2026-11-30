@@ -17844,14 +17844,25 @@ fn a_pole_centred_frame_is_said_on_open_and_on_a_projection_change() {
         t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
         assert_eq!(told(&t, mark), said, "{projection:?}: {:?}", t.notices_since(mark));
     }
-    // (b) A polar map switched to Web Mercator says it once; back to polar, nothing.
+    // (b) A polar map switched to Web Mercator says it once, for the frames of both its layouts
+    // together; back to polar, nothing.
     let mut s = Session::new(Project::default());
     s.run("map.new", &json!({"name": "Mapa"})).unwrap();
     s.run("map.projection", &json!({"type": "EPSG:3031"})).unwrap();
     s.run("layout.import", &json!({"text": layout})).unwrap();
+    s.run("layout.import", &json!({"text": layout.replace("\"name\":\"Polo\"", "\"name\":\"Polo 2\"")})).unwrap();
     let mark = s.notice_mark();
     s.run("map.projection", &json!({"type": "mercator"})).unwrap();
     assert_eq!(told(&s, mark), 1, "{:?}", s.notices_since(mark));
+    let said = s.notices_since(mark).iter().find(|n| n.text.contains("can't show")).map(|n| n.text.clone()).unwrap_or_default();
+    assert!(said.starts_with("Polo, Polo 2: 2 map frame(s)"), "{said}");
+    // Opened, the same: one notice for both layouts.
+    let path = dir.join("pole-two.rgis");
+    s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+    let mut t = Session::new(Project::default());
+    let opened = t.notice_mark();
+    t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(told(&t, opened), 1, "{:?}", t.notices_since(opened));
     let mark = s.notice_mark();
     s.run("map.projection", &json!({"type": "EPSG:3031"})).unwrap();
     assert_eq!(told(&s, mark), 0, "{:?}", s.notices_since(mark));

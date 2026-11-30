@@ -634,7 +634,8 @@ pub(crate) fn collect_layer(
         // No tiles at this scale, or too many: one mesh, its origin the centre of the drawn
         // features' extent.
         None => {
-            // Only those `visible` keeps: the ones past it were taken for the tiles.
+            // Those `visible` keeps (in a band, also those whose stroke reaches into view): the
+            // ones past them were taken for the tiles.
             let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features
                 .iter()
                 .filter(|f| visible(&f.extent) || (banded && f.reach.is_finite() && visible(&f.extent.padded(0.0, f.reach))))
