@@ -1729,7 +1729,7 @@ fn geo_union_all<'a>(polys: impl IntoIterator<Item = &'a geo::Polygon<f64>>) -> 
 /// it goes around counterclockwise. An exterior that encloses nothing is taken without its holes.
 /// A group uses Geo's union if any coordinate of the rings the union reads is outside the finite
 /// range ±2^500 (about ±3.27e150); the holes of an exterior that encloses nothing are left out
-/// unread, unless an earlier ring was already out of range (Geo's union then reads every ring).
+/// unread, unless any ring the union reads is out of range (Geo's union then reads every ring).
 /// The i_overlay 9 stopgap uses its serial build on desktop and in the browser. Its
 /// optional parallel build would require integrating the sort and split workers with RustGIS's
 /// thread setting. The union is one step with no Cancel check inside it.
