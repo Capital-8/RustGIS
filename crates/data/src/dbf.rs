@@ -464,7 +464,7 @@ fn cpg_result(result: std::io::Result<Option<Vec<u8>>>, ldid: u8, notes: &mut cr
     match result.map_err(crate::DataError::from) {
         Ok(bytes) => Ok(bytes),
         Err(crate::DataError::Io(e)) => {
-            let text = format!("could not read the .cpg ({e}); using the .dbf code page, or UTF-8 if unavailable");
+            let text = format!("could not read the .cpg ({e}); using the .dbf code page if RustGIS reads it, otherwise UTF-8");
             notes.push(if ldid == 0 {
                 crate::loss::Note::loss(crate::loss::LossCode::AssumedEncoding, text)
             } else {
@@ -551,7 +551,10 @@ mod tests {
         let unreadable = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied");
         assert_eq!(cpg_result(Err(unreadable), 0, &mut notes).unwrap(), None);
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].text, "could not read the .cpg (permission denied); using the .dbf code page, or UTF-8 if unavailable");
+        assert_eq!(
+            notes[0].text,
+            "could not read the .cpg (permission denied); using the .dbf code page if RustGIS reads it, otherwise UTF-8"
+        );
         notes.clear();
         assert_eq!(cpg_result(Ok(None), 0, &mut notes).unwrap(), None);
         assert!(notes.is_empty());
@@ -589,28 +592,35 @@ mod tests {
             let path = dir.path().join("places.dbf");
             let cpg = path.with_extension("cpg");
             assert!(Command::new("mkfifo").arg(&cpg).status().unwrap().success());
-            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
+            // No label, and one note saying so.
+            let unusable = |path: &std::path::Path| {
+                let mut notes = crate::loss::Notes::new();
+                let read = read_cpg(path, 0, &mut notes).unwrap();
+                assert_eq!(notes.len(), 1, "{notes:?}");
+                read
+            };
+            assert_eq!(unusable(&path), None);
             // A rejected spelling must not hide a later regular one.
             // A case-insensitive filesystem gives this spelling to the FIFO itself.
             if !path.with_extension("CpG").exists() {
                 std::fs::write(path.with_extension("CpG"), b"1252").unwrap();
-                assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), b"1252".to_vec());
+                assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap(), Some(b"1252".to_vec()));
                 std::fs::remove_file(path.with_extension("CpG")).unwrap();
             }
             std::fs::remove_file(&cpg).unwrap();
             let socket = std::os::unix::net::UnixListener::bind(&cpg).unwrap();
-            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
+            assert_eq!(unusable(&path), None);
             drop(socket);
             std::fs::remove_file(&cpg).unwrap();
             std::fs::create_dir(&cpg).unwrap();
-            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
+            assert_eq!(unusable(&path), None);
             std::fs::remove_dir(&cpg).unwrap();
             std::os::unix::fs::symlink("/dev/zero", &cpg).unwrap();
-            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
+            assert_eq!(unusable(&path), None);
             std::fs::remove_file(&cpg).unwrap();
             std::fs::write(dir.path().join("label"), b"1252").unwrap();
             std::os::unix::fs::symlink("label", &cpg).unwrap();
-            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), b"1252".to_vec());
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap(), Some(b"1252".to_vec()));
             return;
         }
         let mut child = Command::new(std::env::current_exe().unwrap())

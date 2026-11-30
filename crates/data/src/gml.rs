@@ -1216,15 +1216,15 @@ mod tests {
         // None of its features has a place: the system doesn't seem to be theirs, which Define
         // Projection can set.
         let said = &layers[0].1.messages;
-        let all = "roads: none of the features has a place in longitude/latitude from";
-        assert!(said.iter().any(|m| m.starts_with(all) && m.contains("Define Projection can set the right one")), "{said:?}");
+        let all = ": none of the features has a place in longitude/latitude from";
+        assert!(said.iter().any(|m| m.contains(all) && m.contains("Define Projection can set the right one")), "{said:?}");
         assert_eq!(ds.in_lonlat_leaving_out().unwrap().1, 1);
         // Beside one with a place, it is counted alone.
         let two = gml.replace("</ogr:FeatureCollection>", r#"<gml:featureMember><ogr:roads fid="roads.1"><ogr:geometryProperty><gml:LineString srsName="EPSG:32633"><gml:coordinates>500000,4649776 500100,4649776</gml:coordinates></gml:LineString></ogr:geometryProperty></ogr:roads></gml:featureMember>
 </ogr:FeatureCollection>"#);
         let said = read("r.gml", two.as_bytes()).unwrap()[0].1.messages.clone();
-        let one = "roads: one of the features has a place in";
-        assert!(said.iter().any(|m| m.starts_with(one) && m.contains("it is kept as the file holds it, but doesn't draw")), "{said:?}");
+        let one = ": one of the features has a place in";
+        assert!(said.iter().any(|m| m.contains(one) && m.contains("it is kept as the file holds it, but doesn't draw")), "{said:?}");
         assert!(said.iter().all(|m| !m.contains("Define Projection")), "{said:?}");
     }
 

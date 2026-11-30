@@ -35,6 +35,8 @@ fn peak_bytes() -> u64 {
 fn growth(run: impl FnOnce()) -> Option<u64> {
     // Linux sets the peak back to what is held now.
     if let Err(e) = std::fs::write("/proc/self/clear_refs", "5") {
+        // On CI the peak is measured, never skipped.
+        assert!(std::env::var_os("CI").is_none(), "the peak can't be set back on CI ({e})");
         eprintln!("the peak can't be set back on this host ({e}), so it isn't measured");
         run();
         return None;

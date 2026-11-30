@@ -1571,7 +1571,9 @@ fn delta_stream(data: &[u8], bounds: &DeltaBounds) -> parquet::errors::Result<(u
 
 /// The sum of the lengths a DELTA_BINARY_PACKED stream at the start of `data` holds, and the offset
 /// where it ends, decoding each as the crate's `DeltaBitPackDecoder` does for 32-bit values. Its
-/// layout has been checked by [`delta_stream`]; a negative length is refused.
+/// layout has been checked by [`delta_stream`]; a negative length is refused. One pass over the
+/// page's lengths, a few byte reads each, bounded by the count [`delta_stream`] held to the budget,
+/// so no Cancel check is needed within a page.
 fn delta_lengths(data: &[u8]) -> parquet::errors::Result<(u64, usize)> {
     let cut = || delta_err("a stream header is cut off or malformed");
     let zigzag = |v: u64| ((v >> 1) as i64) ^ -((v & 1) as i64);
@@ -1604,13 +1606,14 @@ fn delta_lengths(data: &[u8]) -> parquet::errors::Result<(u64, usize)> {
                 if left == 0 {
                     break;
                 }
-                // Value `i`'s `width` bits, least significant first.
-                let mut v = 0u64;
-                for b in 0..width {
-                    let bit = i * width + b;
-                    let set = packed.get(bit / 8).is_some_and(|byte| byte >> (bit % 8) & 1 == 1);
-                    v |= u64::from(set) << b;
+                // Value `i`'s `width` bits (at most 32), least significant first: read from the
+                // five bytes that hold them, a missing byte as 0.
+                let bit = i * width;
+                let mut window = [0u8; 8];
+                for (k, w) in window.iter_mut().take(5).enumerate() {
+                    *w = packed.get(bit / 8 + k).copied().unwrap_or(0);
                 }
+                let v = (u64::from_le_bytes(window) >> (bit % 8)) & ((1u64 << width) - 1);
                 last = last.wrapping_add(min_delta).wrapping_add(v as u32 as i32);
                 total = total.saturating_add(u64::try_from(last).map_err(|_| negative())?);
                 left -= 1;

@@ -454,7 +454,7 @@ impl GpkgSource {
     /// ORDER BY, so it keeps SQLite's own scan order, the same for the whole read and a view read.
     fn order_by(&self) -> String {
         match (self.row_order, &self.pk) {
-            // The key, which is the rowid: no sort, as SQLite reads the table in its order.
+            // The key, which is the rowid: written out so SQLite reads the table in this order too.
             (RowOrder::Key, Some(pk)) => format!(" ORDER BY {}", quote(pk)),
             // The rowid itself, or a name of it no column has taken, where the key is apart.
             (RowOrder::Rowid(rowid), _) => format!(" ORDER BY {rowid}"),

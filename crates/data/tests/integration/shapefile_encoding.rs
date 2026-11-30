@@ -828,7 +828,7 @@ fn a_standalone_dbf_names_its_layer_and_an_unreadable_cpg_is_said_once() {
         let encoding: Vec<_> = said.iter().filter(|n| n.contains(".cpg")).collect();
         assert_eq!(encoding.len(), 1, "{said:?}");
         assert!(encoding[0].starts_with("places: could not read the .cpg ("), "{said:?}");
-        assert!(encoding[0].ends_with("using the .dbf code page, or UTF-8 if unavailable"), "{said:?}");
+        assert!(encoding[0].ends_with("using the .dbf code page if RustGIS reads it, otherwise UTF-8"), "{said:?}");
         assert_eq!(encoding[0].loss == Some(rustgis_data::loss::LossCode::AssumedEncoding), coded, "{said:?}");
     }
     assert!(write(0x57, Some(b"UTF-8")).is_empty());

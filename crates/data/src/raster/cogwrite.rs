@@ -308,6 +308,9 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
                 continue;
             };
             for (i, &v) in row.iter().enumerate() {
+                // An alpha with no value is see-through: it counts as 0, so a block half of it
+                // comes out half opaque, not opaque.
+                let v = if plan.alpha == Some(s) && !r.is_valid(v) { 0.0 } else { v };
                 if !valid_in(s, v) {
                     continue;
                 }

@@ -1391,6 +1391,37 @@ mod geometry_fits_tests {
         assert!(!odd(GeometryKind::LineString));
     }
 
+    /// A file whose point holds a third `xy` value reads through the layer reader: its first
+    /// coordinate, with nothing skipped and no panic (#3017).
+    #[test]
+    fn a_point_with_an_odd_xy_reads_through_the_reader() {
+        use flatgeobuf::{Feature, FeatureArgs, Header, HeaderArgs};
+        let mut fbb = FlatBufferBuilder::new();
+        let name = fbb.create_string("p");
+        let header = Header::create(
+            &mut fbb,
+            &HeaderArgs {
+                name: Some(name),
+                geometry_type: GeometryKind::Point,
+                features_count: 1,
+                index_node_size: 0,
+                ..Default::default()
+            },
+        );
+        fbb.finish_size_prefixed(header, None);
+        let header = fbb.finished_data().to_vec();
+        let mut fbb = FlatBufferBuilder::new();
+        let xy = fbb.create_vector(&[1.0, 2.0, 3.0]);
+        let g = Geometry::create(&mut fbb, &GeometryArgs { xy: Some(xy), ..Default::default() });
+        let f = Feature::create(&mut fbb, &FeatureArgs { geometry: Some(g), ..Default::default() });
+        fbb.finish_size_prefixed(f, None);
+        let file = [&[b'f', b'g', b'b', flatgeobuf::VERSION, b'f', b'g', b'b', 0][..], &header, fbb.finished_data()].concat();
+        let (ds, report) = crate::io::read_bytes("p.fgb", &file).unwrap();
+        assert_eq!(ds.features.len(), 1, "{report:?}");
+        assert_eq!(report.skipped, 0, "{report:?}");
+        assert_eq!(ds.features.iter().next().unwrap().geometry, Some(crate::Geometry::Point(crate::Coord::new(1.0, 2.0))));
+    }
+
     /// Collections nested around a point are followed 32 levels deep and refused past that, so a
     /// file can't make the reader recurse without end (#3017).
     #[test]
