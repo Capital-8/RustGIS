@@ -218,6 +218,22 @@ fn assistant_note_translations_are_real_when_available() {
     }
 }
 
+/// Provider preset labels and descriptions reach `tl!` as variables, so no literal flags them:
+/// when a catalog has one, it is a translation, not the English kept.
+#[test]
+fn assistant_preset_translations_are_real_when_available() {
+    for l in &LANGUAGES[1..] {
+        let (m, _) = parse(l.source);
+        for preset in rustgis_assistant::provider::PRESETS {
+            for key in [preset.label, preset.description] {
+                if let Some(tr) = m.get(key) {
+                    assert_ne!(tr, key, "{}: {key:?} isn't translated", l.code);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn skills_controls_are_in_every_catalog() {
     let keys = [

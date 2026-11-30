@@ -177,6 +177,13 @@ pub(crate) fn unused(picked: &Path, project: WriteProject, cancelled: &AtomicBoo
         if files.iter().any(|(file, _)| rest_of(&prefix, file).is_none_or(|rest| named.contains(&rest))) {
             continue;
         }
+        // Copied into while the project was scanned (a long wait on a large project): busy, so
+        // the count the user is asked about leaves it out. Remove Them looks again regardless.
+        let mut now = Vec::new();
+        if !gather(&pick, DEPTH, &mut now) || now.iter().any(|(file, _)| in_flight(file)) {
+            found.busy_picks.push(pick);
+            continue;
+        }
         found.files += files.len();
         found.bytes += files.iter().map(|(_, size)| size).sum::<u64>();
         found.picks.push(pick);
@@ -331,7 +338,7 @@ impl Write for Names<'_> {
                 return Err(std::io::Error::other("stopped"));
             }
             // A machine short of memory gets an error, not an abort.
-            self.carry.try_reserve(piece.len()).map_err(|_| std::io::Error::other("out of memory"))?;
+            self.carry.try_reserve(piece.len()).map_err(|_| std::io::Error::other(tl!("out of memory").to_string()))?;
             self.carry.extend_from_slice(piece);
             self.look(false);
         }
@@ -662,6 +669,31 @@ mod tests {
         let removed = remove_unused(&picked, &asked, &of(json!({})), &AtomicBool::new(false)).unwrap();
         assert_eq!((removed.files, removed.busy, removed.now_named), (0, 1, 0));
         assert!(picked.join("5/0/roads.gpkg").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A pick copied into while the project is scanned, after its files were gathered, is busy,
+    /// not counted among the unused ones.
+    #[test]
+    fn a_pick_copied_into_during_the_scan_is_busy() {
+        let root = std::env::temp_dir().join(format!("rustgis-copies-during-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let picked = root.join("picked");
+        for pick in ["8/0", "9/0"] {
+            std::fs::create_dir_all(picked.join(pick)).unwrap();
+        }
+        std::fs::write(picked.join("8/0/roads.gpkg"), b"whole").unwrap();
+        std::fs::write(picked.join("9/0/rivers.gpkg"), b"whole").unwrap();
+        let part = picked.join("8/0/parcels.gpkg.part");
+        // The project is written out after the picks are gathered: a copy starts in pick 8 then.
+        let project = |out: &mut dyn Write| {
+            let _ = std::fs::write(&part, b"half");
+            serde_json::to_writer(out, &json!({}))
+        };
+        let found = unused(&picked, &project, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.picks, [picked.join("9")]);
+        assert_eq!(found.busy_picks, [picked.join("8")]);
+        assert_eq!(found.files, 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

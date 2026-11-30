@@ -563,9 +563,26 @@ fn add_layer(
         Source::Archive { path, kind, vector, zoom: (zmin, zmax) } => {
             // RustGIS opens an MBTiles file on this computer, and an archive on a network share
             // by no address.
-            // (A share's path, `\\server\share\…` or `//server/share/…`, is refused before the
-            // file is looked for: looking reaches the server.)
-            let share = path.starts_with("file://") || path.starts_with("\\\\") || path.starts_with("//");
+            // (A share's path, any that starts with two separators of either kind as Windows reads
+            // it: `\\server\share\…`, `//server/share/…`, `/\server\share\…`, is refused before
+            // the file is looked for: looking reaches the server, as `rustgis_map::tiles::check_path`
+            // refuses it.)
+            let sep = |b: Option<&u8>| matches!(b, Some(b'/' | b'\\'));
+            let share = path.starts_with("file://") || (sep(path.as_bytes().first()) && sep(path.as_bytes().get(1)));
+            // A drive's working folder (`C:x.pmtiles`) names no one file.
+            let drive_relative = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && path.as_bytes().get(1) == Some(&b':')
+                && !sep(path.as_bytes().get(2))
+                && !path.contains("://");
+            if drive_relative {
+                report.lost(
+                    name,
+                    NoteKind::Skipped,
+                    LossCode::DroppedFeature,
+                    format!("the tile archive {path}: give the full path of the archive on this computer"),
+                );
+                return Ok(None);
+            }
             if share || (*kind == "mbtiles" && path.contains("://")) {
                 let at = if share { "on a network share" } else { "at a web address" };
                 report.lost(

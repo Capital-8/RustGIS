@@ -1030,6 +1030,9 @@ fn load(
     let object = if matches!(ext.as_str(), "tif" | "tiff" | "json" | "geojson") { json_not_tiff(bytes) } else { None };
     let layer = matches!(ext.as_str(), "tif" | "tiff" | "json") && object.is_some_and(is_geojson);
     let renamed;
+    // The name the tool wrote: the reader's errors and notes say it, not the renamed one the user
+    // never sees (which only picks the reader's format).
+    let original = file_name;
     let (file_name, bytes) = match object {
         Some(json) if matches!(ext.as_str(), "tif" | "tiff") => {
             ext = if layer { "json" } else { "txt" }.into();
@@ -1058,6 +1061,7 @@ fn load(
             }
         },
         "geojson" | "json" | "shp" | "csv" => {
+            let as_written = |text: String| if file_name == original { text } else { text.replace(file_name, original) };
             let read = match (ext.as_str(), dir) {
                 ("shp", Some(d)) => rustgis_data::io::read_path(&d.join(file_name)),
                 _ => rustgis_data::io::read_bytes(file_name, bytes),
@@ -1068,7 +1072,7 @@ fn load(
                     // What the reader left out or assumed (features without a geometry it reads, Z
                     // values, a `crs` it doesn't know) is said, as when the file is added.
                     for note in report.messages {
-                        let note = note.prefixed(layer_name);
+                        let note = note.map_text(as_written).prefixed(layer_name);
                         match note.loss {
                             Some(code) => losses.push(LossMessage { code, text: note.text }),
                             None => messages.push(note.text),
@@ -1122,7 +1126,7 @@ fn load(
                     None
                 }
                 Err(e) => {
-                    messages.push(format!("{layer_name}: {e}"));
+                    messages.push(format!("{layer_name}: {}", as_written(e.to_string())));
                     None
                 }
             }
