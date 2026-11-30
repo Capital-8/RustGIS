@@ -178,8 +178,13 @@ fn read_filtered(
     let mut areas = super::AmbiguousAreas::default();
     let measures_area = rustgis_data::query::uses_area(expr);
     // By the whole request, its box in the source's own system too: a map in that system keeps
-    // features its longitude/latitude extent would leave out (#2778).
-    let summary = source.visit_request_chunks(req, FILTER_CHUNK_BYTES, &mut |chunk| {
+    // features its longitude/latitude extent would leave out (#2778). A source that doesn't test
+    // that box itself visits every feature, so each is tested here, as the first read does.
+    let own = req.own.filter(|(crs, _)| *crs == source.coord_crs()).map(|(_, b)| b);
+    let summary = source.visit_request_chunks(req, FILTER_CHUNK_BYTES, &mut |mut chunk| {
+        if let Some(b) = own {
+            chunk.retain(|f| f.geometry.as_ref().is_some_and(|g| g.extent().intersects(&b)));
+        }
         scratch.features = chunk.into();
         if strict
             && measures_area
@@ -576,9 +581,13 @@ mod tests {
             limit: 10,
             own: Some((Crs::Epsg(32632), Extent::new(0.0, 0.0, 1e6, 1e7))),
         };
-        let (batch, _) = read_filtered(&source, &req, usize::MAX, scratch, &expr, false, &Default::default()).unwrap();
+        let (batch, _) = read_filtered(&source, &req, usize::MAX, scratch.clone(), &expr, false, &Default::default()).unwrap();
         assert_eq!(batch.matched, 600);
         assert!(!batch.features.is_empty());
+        // Its features are tested against that box: none lies in one far from them all.
+        let far = Request { own: Some((Crs::Epsg(32632), Extent::new(1e9, 1e9, 1e9 + 1.0, 1e9 + 1.0))), ..req };
+        let (batch, _) = read_filtered(&source, &far, usize::MAX, scratch, &expr, false, &Default::default()).unwrap();
+        assert_eq!(batch.matched, 0);
     }
 
     #[test]

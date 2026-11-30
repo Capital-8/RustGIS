@@ -539,9 +539,9 @@ pub fn features_answer(s: &mut Session, name: &str, url: &str, bytes: Vec<u8>, b
     if let Some(note) = rustgis_data::ogc::partial_note(&bytes) {
         s.notify(format!("{name}: {note}"), false);
     }
-    let (bytes, assumed) = rustgis_data::ogc::place_answer(bytes, url, bounds);
+    let (bytes, assumed, unturned) = rustgis_data::ogc::place_answer(bytes, url, bounds);
     // Once per kind with a count over the command (a service group reads many answers).
-    if let Some(assumed) = assumed {
+    for assumed in [assumed, unturned].into_iter().flatten() {
         s.notify_counted(assumed.loss(), assumed.template(), 1);
     }
     bytes

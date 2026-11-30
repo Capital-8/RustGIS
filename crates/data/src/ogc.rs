@@ -2515,11 +2515,13 @@ pub struct RecordPage {
 pub const MAX_SEARCH_WORDS: usize = 200;
 
 /// A search's words as a catalogue is asked for them, and how many characters were left out:
-/// control characters (tab and line breaks too, which would join words) and U+FFFE/U+FFFF, which
-/// XML can't hold, and those past [`MAX_SEARCH_WORDS`].
+/// other control characters and U+FFFE/U+FFFF, which XML can't hold, and those past
+/// [`MAX_SEARCH_WORDS`]. A tab or line break is a space between words, not left out, so the words
+/// on either side stay apart.
 pub fn search_words(words: &str) -> (String, usize, usize) {
     let words = words.trim();
-    let kept: Vec<char> = words.chars().filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
+    let spaced = words.chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c });
+    let kept: Vec<char> = spaced.filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
     let left_out = words.chars().count() - kept.len();
     let text: String = kept.iter().take(MAX_SEARCH_WORDS).collect();
     (text.trim().to_string(), left_out, kept.len().saturating_sub(MAX_SEARCH_WORDS))
@@ -4058,9 +4060,6 @@ pub struct Pages {
     /// The memory those pages take, in bytes, and the most they may ([`max_decoded_bytes`]).
     decoded_bytes: usize,
     decoded_budget: usize,
-    /// The decoded features read past the limit and cut away ([`Pages::finish_at_max`]), which
-    /// the joined losses still count.
-    cut_past_max: usize,
     /// Why the layer's first protocol buffer page couldn't be read, when it is read in GeoJSON
     /// pages instead: said in the note it ends with.
     pbf_failed: Option<String>,
@@ -4259,7 +4258,6 @@ fn start(url: &str, max: usize, pbf: bool) -> Step {
         decoded: None,
         placed_as: None,
         decoded_bytes: 0,
-        cut_past_max: 0,
         decoded_budget: max_decoded_bytes(),
         pbf_failed: None,
         paging_failed: None,
@@ -4336,7 +4334,6 @@ fn read_first(url: &str, first: Vec<u8>, max: usize, paging: Option<ArcgisPaging
         decoded: None,
         placed_as: None,
         decoded_bytes: 0,
-        cut_past_max: 0,
         decoded_budget: max_decoded_bytes(),
         pbf_failed: None,
         paging_failed: None,
@@ -4945,7 +4942,6 @@ impl Pages {
         let max = self.max;
         self.features.truncate(max);
         if let Some((ds, ..)) = &mut self.decoded {
-            self.cut_past_max = ds.features.len().saturating_sub(max);
             ds.features.truncate(max);
         }
         // Not through `stop`, whose "N WFS features read:" would say the count twice.
@@ -5021,17 +5017,7 @@ impl Pages {
                     report.messages.push(note);
                 }
             }
-            let lost = losses.messages();
-            // The counts are summed over the pages as read, before the features past the limit
-            // were cut away: said, as they can't be split by feature.
-            if self.cut_past_max > 0 && !lost.is_empty() {
-                report.messages.extend(lost);
-                report
-                    .messages
-                    .push(format!("the counts above cover {} more feature(s) read past the limit, which aren't kept", self.cut_past_max));
-            } else {
-                report.messages.extend(lost);
-            }
+            report.messages.extend(losses.messages());
             return Step::Decoded(Box::new(ds), report, note);
         }
         // Done before a page was read (a limit of none).
@@ -5664,7 +5650,8 @@ fn turn_limit() -> usize {
 /// naming another system RustGIS reads is read in it; with no bounds, or positions that fit none
 /// of them, it is read as it names itself, else as asked.
 ///
-/// What it assumed is given back to be said: a system named that RustGIS doesn't read, or none
+/// What it assumed is given back to be said (second), and positions it left unturned for their
+/// size (third, [`Assumed::TooLargeToTurn`]): a system named that RustGIS doesn't read, or none
 /// where the positions can't be checked, read as asked; a system named against what the positions
 /// show. Positions turned round because the layer's bounds show them north first aren't said:
 /// the bounds decide it, as they do for [`fix_axes`].
@@ -5675,26 +5662,31 @@ fn turn_limit() -> usize {
 /// The common case, an answer in the system asked for that names it or none, takes no copy: a
 /// member is added at its end, in place. Turning positions round, or replacing a member, reads
 /// the whole answer, as [`fix_axes`] does.
-pub fn place_answer(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>) -> (Vec<u8>, Option<Assumed>) {
+pub fn place_answer(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
     place_answer_within(bytes, url, bounds, turn_limit())
 }
 
 /// [`place_answer`] turning positions round only within `limit` bytes of memory ([`TURN_COST`]
-/// times the answer): past it they are read as they came, and that is what it gives back to say,
-/// before anything else it assumed.
-fn place_answer_within(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>, limit: usize) -> (Vec<u8>, Option<Assumed>) {
+/// times the answer): past it they are read as they came, and [`Assumed::TooLargeToTurn`] comes
+/// back third, beside anything else it assumed, both to be said.
+fn place_answer_within(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>, limit: usize) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
     let too_large = bytes.len().saturating_mul(TURN_COST) > limit;
     let Some(crs) = asked_system(url) else {
         if too_large && latitude_first(positions_extent(&bytes), bounds) {
-            return (bytes, Some(Assumed::TooLargeToTurn));
+            return (bytes, None, Some(Assumed::TooLargeToTurn));
         }
-        return (fix_axes(&bytes, bounds).unwrap_or(bytes), None);
+        return (fix_axes(&bytes, bounds).unwrap_or(bytes), None, None);
     };
     place_within(bytes, crs, bounds, too_large)
 }
 
 /// [`place_answer`] for an answer asked in `crs`; `too_large` to turn its positions round.
-fn place_within(bytes: Vec<u8>, crs: crate::raster::Crs, bounds: Option<[f64; 4]>, too_large: bool) -> (Vec<u8>, Option<Assumed>) {
+fn place_within(
+    bytes: Vec<u8>,
+    crs: crate::raster::Crs,
+    bounds: Option<[f64; 4]>,
+    too_large: bool,
+) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
     // Set when positions that should be turned round are left as they came.
     let unturned = std::cell::Cell::new(false);
     let turned = |turn: bool| {
@@ -5706,7 +5698,7 @@ fn place_within(bytes: Vec<u8>, crs: crate::raster::Crs, bounds: Option<[f64; 4]
         }
     };
     let (bytes, assumed) = place_turned(bytes, crs, bounds, &turned);
-    (bytes, if unturned.get() { Some(Assumed::TooLargeToTurn) } else { assumed })
+    (bytes, assumed, unturned.get().then_some(Assumed::TooLargeToTurn))
 }
 
 /// [`place_within`]: `turned` says whether positions that should be turned round are.
@@ -6525,18 +6517,25 @@ mod tests {
             let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
             v["features"][0]["geometry"]["coordinates"][0].as_f64().unwrap()
         };
-        let (turned, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, usize::MAX);
+        let (turned, _, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, usize::MAX);
         assert_eq!((first(&turned), said), (2_600_000.0, None));
-        let (kept, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, 1);
+        let (kept, _, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, 1);
         assert_eq!((first(&kept), said), (1_200_000.0, Some(Assumed::TooLargeToTurn)));
+        // Another assumption is kept beside it: a system named that RustGIS doesn't read.
+        let unread = north_first.replace(
+            r#""type":"FeatureCollection","#,
+            r#""type":"FeatureCollection","crs":{"type":"name","properties":{"name":"EPSG:999999"}},"#,
+        );
+        let (_, other, said) = place_answer_within(unread.into_bytes(), wfs, bern, 1);
+        assert_eq!((other, said), (Some(Assumed::Unread), Some(Assumed::TooLargeToTurn)));
         assert_eq!(Assumed::TooLargeToTurn.loss(), Some(crate::loss::LossCode::AssumedCrs));
         // Not asked in a projected system: latitude first by the bounds, as `fix_axes` judges it.
         let lonlat = wfs.replace("EPSG:2056", "EPSG:4326");
         let hamburg = Some([9.7, 53.4, 10.3, 53.7]);
         let lat_first = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[53.55,9.99]}}]}"#;
-        let (turned, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, usize::MAX);
+        let (turned, _, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, usize::MAX);
         assert_eq!((first(&turned), said), (9.99, None));
-        let (kept, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, 1);
+        let (kept, _, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, 1);
         assert_eq!((kept.as_slice(), said), (lat_first.as_bytes(), Some(Assumed::TooLargeToTurn)));
     }
 
@@ -6697,57 +6696,6 @@ mod tests {
             features_in_area(&wfs11, [7.0, 46.5, 8.0, 47.2]).unwrap(),
             format!("{wfs11}&BBOX=46.5,7,47.2,8,urn:ogc:def:crs:EPSG::4326")
         );
-    }
-
-    /// Losses counted over the pages are said with how many features read past the limit, and
-    /// cut away, they cover; a read the limit doesn't cut says no such thing.
-    #[test]
-    fn pbf_losses_past_the_limit_say_what_they_cover() {
-        use crate::esripbf::tests::encode::{answer, feature, field, geometry, lonlat, number, transform, uint};
-        let query =
-            "https://x.org/arcgis/rest/services/P/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson";
-        let paged = br#"{"objectIdField": "OBJECTID", "maxRecordCount": 2, "supportedQueryFormats": "JSON, geoJSON, PBF",
-            "advancedQueryCapabilities": {"supportsPagination": true}}"#;
-        // A clockwise square; and one with a ring of three points on a line, which is left out.
-        let square = || geometry(&[5], &[0, 0, 0, 10, 10, 0, 0, -10, -10, 0]);
-        let flat = || geometry(&[5, 3], &[0, 0, 0, 10, 10, 0, 0, -10, -10, 0, 0, 0, 5, 0, 5, 0]);
-        let page = |ids: [u64; 2], last_flat: bool, more: bool| {
-            let mut parts = vec![number(7, 3), lonlat(), transform(false, 1.0, 0.0, 0.0), field("OBJECTID", 6)];
-            if more {
-                parts.push(number(9, 1));
-            }
-            parts.push(feature(&[uint(ids[0]), square()]));
-            parts.push(feature(&[uint(ids[1]), if last_flat { flat() } else { square() }]));
-            answer(&parts)
-        };
-        let read = |max: usize| {
-            let mut step = begin_with_pbf(query, max);
-            loop {
-                match step {
-                    Step::Fetch(pages) => {
-                        let url = pages.next_url().to_string();
-                        let a = if !url.contains("/query") {
-                            paged.to_vec()
-                        } else if url.contains("resultOffset=2") {
-                            page([3, 4], true, false)
-                        } else {
-                            page([1, 2], false, true)
-                        };
-                        step = (*pages).land(Ok(a));
-                    }
-                    Step::Decoded(ds, report, _) => break (*ds, report),
-                    other => panic!("{other:?}"),
-                }
-            }
-        };
-        let (ds, report) = read(3);
-        assert_eq!(ds.features.len(), 3);
-        let said: Vec<&str> = report.messages.texts().collect();
-        assert!(said.contains(&"1 polygon rings have no area and are left out"), "{said:?}");
-        assert!(said.iter().any(|m| m.contains("cover 1 more feature(s) read past the limit")), "{said:?}");
-        let (ds, report) = read(4);
-        assert_eq!(ds.features.len(), 4);
-        assert!(!report.messages.iter().any(|m| m.contains("past the limit")), "{:?}", report.messages);
     }
 
     /// Protocol-buffer pages naming no system, asked for in a projected one (`outSR`), are held in
@@ -7209,7 +7157,11 @@ mod tests {
                 ),
                 "the first sorted page had a missing or unusable sort value",
             ),
-            (None, Err("cannot read https://wfs.example.org/private-path"), "the first sorted page couldn't be read;"),
+            (
+                None,
+                Err("cannot read https://wfs.example.org/private-path"),
+                "the first sorted page couldn't be read (its cause isn't shown, as it holds the address);",
+            ),
         ] {
             let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
                 match (query_value(next, "REQUEST"), query_value(next, "STARTINDEX"), query_value(next, "SORTBY")) {
@@ -7380,7 +7332,7 @@ mod tests {
             ("http status: 500", " (http status: 500)"),
             ("http status: 500: https://wfs.example.org/private-path", " (HTTP 500)"),
             ("the request timed out", " (the request timed out)"),
-            ("cannot read https://wfs.example.org/private-path", ""),
+            ("cannot read https://wfs.example.org/private-path", HIDDEN_CAUSE),
             ("https://wfs.example.org/private-path: that address is never fetched", " (that address is never fetched)"),
         ] {
             let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
@@ -8052,7 +8004,6 @@ mod tests {
             decoded: None,
             placed_as: None,
             decoded_bytes: 0,
-            cut_past_max: 0,
             decoded_budget: max_decoded_bytes(),
             pbf_failed: None,
             paging_failed: None,
@@ -10180,7 +10131,9 @@ mod tests {
         assert_eq!(literal(r"100%_a\b"), r"%100\%\_a\\b%");
         assert_eq!(literal("a\u{7}b\u{FFFF}c"), "%abc%");
         assert_eq!(literal(&"é".repeat(250)), format!("%{}%", "é".repeat(200)));
-        assert_eq!(search_words(" a\tb "), ("ab".to_string(), 1, 0));
+        // A tab or line break keeps the words apart; another control character is left out.
+        assert_eq!(search_words(" a\tb\nc "), ("a b c".to_string(), 0, 0));
+        assert_eq!(search_words("a\u{7}b"), ("ab".to_string(), 1, 0));
         assert_eq!(search_words(&"é".repeat(250)), ("é".repeat(200), 0, 50));
         assert_eq!(search_words("solos"), ("solos".to_string(), 0, 0));
 
