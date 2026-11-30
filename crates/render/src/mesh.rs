@@ -547,15 +547,34 @@ pub(crate) fn collect_layer(
         // backends keep the same features; the globe has none cached.
         let e = extents.get(row).copied().unwrap_or_else(|| g.extent());
         let marker = matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_));
+        if rows.get(row) != Some(&true) {
+            continue;
+        }
         let seen = match &near {
             Some(near) if !marker => e.intersects(near),
             _ => visible(&e),
         };
-        if rows.get(row) != Some(&true) || !seen {
-            continue;
+        // In a tilted view's band, a stroke past `near` that the shader widens back over the
+        // band's ground is taken too, its reach counted (the band is then one mesh, below): left
+        // out, the ground near the far edge would lose its widened part.
+        let mut symbol = None;
+        if !seen {
+            let reaches_in = !marker
+                && near.is_some()
+                && tiling.as_ref().is_some_and(|t| {
+                    t.band.is_some() && {
+                        let s = layer.symbol(row);
+                        let reach = t.widened(stroke_reach(g, &s, wireframe, ppp, map_per_px));
+                        symbol = Some(s);
+                        reach > 0.0 && reach.is_finite() && e.padded(0.0, reach).intersects(t.area)
+                    }
+                });
+            if !reaches_in {
+                continue;
+            }
         }
         ext = ext.union(&e);
-        let s = layer.symbol(row);
+        let s = symbol.unwrap_or_else(|| layer.symbol(row));
         if marker {
             // A character or an image has no shape template: its layer draws on the CPU.
             if matches!(s.marker, Marker::Char(_) | Marker::Picture(_)) {
@@ -584,6 +603,8 @@ pub(crate) fn collect_layer(
     if ext.is_empty() {
         return Ok(0);
     }
+    // In a band, the one mesh takes those whose stroke the shader widens over it too.
+    let banded = tiling.as_ref().is_some_and(|t| t.band.is_some());
     let tiled = match tiling {
         _ if features.is_empty() => Some(Ok((Vec::new(), 0))),
         // A tilted view's band with a stroke reaching a tile or more past its feature is one mesh,
@@ -614,7 +635,10 @@ pub(crate) fn collect_layer(
         // features' extent.
         None => {
             // Only those `visible` keeps: the ones past it were taken for the tiles.
-            let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features.iter().filter(|f| visible(&f.extent)).collect();
+            let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features
+                .iter()
+                .filter(|f| visible(&f.extent) || (banded && f.reach.is_finite() && visible(&f.extent.padded(0.0, f.reach))))
+                .collect();
             let at = shown.iter().fold(marked, |e, f| e.union(&f.extent));
             let origin = if at.is_empty() { [0.0, 0.0] } else { origin_for(&at, map_per_px)? };
             let (mut v, mut i) = (Vec::new(), Vec::new());

@@ -887,8 +887,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     // A centre the frame's map can't place (a pole on Web Mercator) is said (#2684).
     if new_center.is_some() || given(&["map"]) {
-        let said =
-            s.project.layouts.get(li).and_then(|l| unplaced_notice(&l.name, &unplaced_center(s, l, id).into_iter().collect::<Vec<_>>()));
+        let said = s
+            .project
+            .layouts
+            .get(li)
+            .and_then(|l| unplaced_notice(&l.name, &unplaced_center(&s.project.maps, l, id).into_iter().collect::<Vec<_>>()));
         if let Some(said) = said {
             s.notify(said, false);
         }

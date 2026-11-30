@@ -49,7 +49,7 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
     }
     // A frame centred where its map can't place the point (a pole on Web Mercator) is said (#2684).
     // One notice for them all, counted.
-    let unplaced: Vec<(String, Option<f64>)> = l.elements.iter().filter_map(|e| unplaced_center(s, &l, e.id)).collect();
+    let unplaced: Vec<(String, Option<f64>)> = l.elements.iter().filter_map(|e| unplaced_center(&s.project.maps, &l, e.id)).collect();
     if let Some(said) = unplaced_notice(&l.name, &unplaced) {
         s.notify(said, false);
     }
@@ -65,11 +65,11 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
 /// on Web Mercator, whose poles are at infinity): its name and the latitude it's drawn centred
 /// at instead, as [`rustgis_map::layout::frame_camera`] draws it (85° for a Mercator pole;
 /// `None` when that can't be read back) (#2684). `None` when it's drawn where it's centred, or
-/// `id` isn't a frame of a map here.
-pub(in crate::cmd::layout) fn unplaced_center(s: &Session, l: &Layout, id: u32) -> Option<(String, Option<f64>)> {
+/// `id` isn't a frame of one of `maps`.
+pub(crate) fn unplaced_center(maps: &[rustgis_map::Map], l: &Layout, id: u32) -> Option<(String, Option<f64>)> {
     let e = l.element(id)?;
     let ElementKind::MapFrame { map, center, scale, .. } = &e.kind else { return None };
-    let m = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?;
+    let m = maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?;
     if rustgis_map::layout::frame_center_placed(m, *center) {
         return None;
     }
@@ -81,7 +81,7 @@ pub(in crate::cmd::layout) fn unplaced_center(s: &Session, l: &Layout, id: u32) 
 /// One notice for the map frames of layout `layout` centred where their maps' projections can't
 /// show them, with where each is drawn instead ([`unplaced_center`]): counted, the first five
 /// named. `None` for none (#2684).
-pub(in crate::cmd::layout) fn unplaced_notice(layout: &str, frames: &[(String, Option<f64>)]) -> Option<String> {
+pub(crate) fn unplaced_notice(layout: &str, frames: &[(String, Option<f64>)]) -> Option<String> {
     if frames.is_empty() {
         return None;
     }

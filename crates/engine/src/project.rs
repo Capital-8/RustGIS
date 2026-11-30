@@ -1604,6 +1604,16 @@ impl Project {
         }
         let mut notices: Vec<(ReadPart, NoticeText)> =
             layout_notices(&self.name, when, layouts_dropped, &repairs).into_iter().map(|n| (ReadPart::Layouts, n.into())).collect();
+        // A frame centred where its map's projection can't show the centre (a pole on Web
+        // Mercator) is drawn centred elsewhere: said once a layout, as `layout.import` says it
+        // (#2684).
+        for l in &self.layouts {
+            let unplaced: Vec<(String, Option<f64>)> =
+                l.elements.iter().filter_map(|e| crate::cmd::layout::unplaced_center(&self.maps, l, e.id)).collect();
+            if let Some(said) = crate::cmd::layout::unplaced_notice(&l.name, &unplaced) {
+                notices.push((ReadPart::Layouts, said.into()));
+            }
+        }
         let mut done = Repaired::default();
         // Files skip the commands' limits, and notebooks and presentations are found (and
         // notebooks trusted) by name, so names are made unique.

@@ -524,9 +524,10 @@ fn block_polygons(s: &Session, o: &serde_json::Map<String, Value>) -> Result<rus
 /// polygon.
 pub(crate) fn outline_simplified(layer: &str, o: &rustgis_render::terrain::Outline) -> Option<String> {
     let (spacing, coarsened) = o.spacing();
-    // Rings narrower than the spacing, with no area left once thinned (#2318).
-    let narrow =
-        (o.narrow() > 0).then(|| format!("{} ring(s) of '{layer}' narrower than {spacing:.0} m were left out of the block", o.narrow()));
+    // Rings narrower than the spacing, with no area left once thinned (#2318), and the holes of
+    // those outer rings, which go with them (counted among them).
+    let narrow = (o.narrow() > 0)
+        .then(|| format!("{} ring(s) of '{layer}' narrower than {spacing:.0} m, with their holes, were left out of the block", o.narrow()));
     let stray = (o.stray() > 0)
         .then(|| format!("{} hole(s) of '{layer}' lying outside their own polygon's outer ring were left out (not cut)", o.stray()));
     let merged = match o.dropped() {
