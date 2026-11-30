@@ -489,13 +489,21 @@ fn append_percent_encoded(result: &mut String, value: &str) {
 /// Matching covers every active login in this process; short passwords can replace ordinary
 /// text in another session's output. Revoked credentials are not retained for redaction.
 pub fn scrub(text: &str) -> String {
+    scrub_measured(text).0
+}
+
+/// [`scrub`], with the length in bytes of the longest pattern it took out of the same snapshot of
+/// the active logins (0 with none). A caller that cut `text` before scrubbing it checks that its
+/// margin covered this, as [`longest_redaction`] read earlier may miss a login activated since.
+pub fn scrub_measured(text: &str) -> (String, usize) {
     let entries = entries();
+    let longest = entries.values().flat_map(|entry| &entry.redactions).map(|pattern| pattern.value.expose().len()).max().unwrap_or(0);
     if entries.is_empty() && !text.contains(rustgis_data::login_address::PREFIX) {
-        return text.to_string();
+        return (text.to_string(), longest);
     }
     let mut patterns: Vec<_> = entries.values().flat_map(|entry| &entry.redactions).collect();
     patterns.sort_unstable_by_key(|pattern| std::cmp::Reverse(pattern.value.expose().len()));
-    scrub_patterns(text, &patterns)
+    (scrub_patterns(text, &patterns), longest)
 }
 
 /// The length in bytes of the longest pattern [`scrub`] takes out now (0 with no active login).

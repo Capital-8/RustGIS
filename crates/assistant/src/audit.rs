@@ -280,9 +280,19 @@ fn redact(v: Value, depth: usize) -> Value {
             // Scrub wrappers and active logins before clipping so a secret crossing MAX_ARGS
             // cannot leave a recognizable prefix behind. Only as much as the clip keeps, plus
             // [`scrub_margin`], is scrubbed, so a multi-megabyte argument costs little.
-            let keep = MAX_ARGS.saturating_add(scrub_margin());
-            let head: String = s.chars().take(keep).collect();
-            let scrubbed = rustgis_engine::render::rustgis_tiles::logins::scrub(&rustgis_engine::sources::scrub_s3_wrappers(&head));
+            // The margin is checked against the logins the scrub itself used: one activated by
+            // another session in between widens it and the head is scrubbed again.
+            use rustgis_engine::render::rustgis_tiles::logins;
+            let mut margin = scrub_margin();
+            let (keep, scrubbed) = loop {
+                let keep = MAX_ARGS.saturating_add(margin);
+                let head: String = s.chars().take(keep).collect();
+                let (scrubbed, longest) = logins::scrub_measured(&rustgis_engine::sources::scrub_s3_wrappers(&head));
+                if longest <= margin {
+                    break (keep, scrubbed);
+                }
+                margin = longest;
+            };
             let kept = if s.chars().nth(keep).is_some() || scrubbed.chars().nth(MAX_ARGS).is_some() {
                 format!("{}… (cut: {} characters in all)", scrubbed.chars().take(MAX_ARGS).collect::<String>(), s.chars().count())
             } else {
