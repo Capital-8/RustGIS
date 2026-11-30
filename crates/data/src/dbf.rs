@@ -589,28 +589,28 @@ mod tests {
             let path = dir.path().join("places.dbf");
             let cpg = path.with_extension("cpg");
             assert!(Command::new("mkfifo").arg(&cpg).status().unwrap().success());
-            assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(Vec::new()));
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
             // A rejected spelling must not hide a later regular one.
             // A case-insensitive filesystem gives this spelling to the FIFO itself.
             if !path.with_extension("CpG").exists() {
                 std::fs::write(path.with_extension("CpG"), b"1252").unwrap();
-                assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(b"1252".to_vec()));
+                assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), b"1252".to_vec());
                 std::fs::remove_file(path.with_extension("CpG")).unwrap();
             }
             std::fs::remove_file(&cpg).unwrap();
             let socket = std::os::unix::net::UnixListener::bind(&cpg).unwrap();
-            assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(Vec::new()));
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
             drop(socket);
             std::fs::remove_file(&cpg).unwrap();
             std::fs::create_dir(&cpg).unwrap();
-            assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(Vec::new()));
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
             std::fs::remove_dir(&cpg).unwrap();
             std::os::unix::fs::symlink("/dev/zero", &cpg).unwrap();
-            assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(Vec::new()));
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), Vec::<u8>::new());
             std::fs::remove_file(&cpg).unwrap();
             std::fs::write(dir.path().join("label"), b"1252").unwrap();
             std::os::unix::fs::symlink("label", &cpg).unwrap();
-            assert_eq!(read_cpg(&path, &mut crate::loss::Notes::new()).unwrap(), Some(b"1252".to_vec()));
+            assert_eq!(read_cpg(&path, 0, &mut crate::loss::Notes::new()).unwrap().unwrap_or_default(), b"1252".to_vec());
             return;
         }
         let mut child = Command::new(std::env::current_exe().unwrap())
