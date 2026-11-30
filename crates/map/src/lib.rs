@@ -564,6 +564,14 @@ impl Layer {
         p.filter(|p| paths::is_local(p))
     }
 
+    /// Whether the layer holds its features but saves its edits to a local file: one opened for
+    /// editing from a GeoPackage on this computer, with no linked file of its own
+    /// ([`Layer::linked_file`]). A package or layer file that holds the layer says so: it opens
+    /// with the features, but Save Edits needs that file.
+    pub fn edits_saved_outside(&self) -> bool {
+        self.linked_file().is_none() && self.gpkg.as_ref().is_some_and(|g| paths::is_local(&g.path))
+    }
+
     /// The dataset within the linked container.
     pub fn linked_table(&self) -> Option<&str> {
         self.raster.as_ref().and_then(|r| r.subdataset.as_deref()).or_else(|| {
@@ -5403,10 +5411,24 @@ mod tests {
             }
         }
         assert_eq!(lod::DISPLAY_BUILDS.get(), before + 3);
-        assert_eq!(l.display_rejected.len(), lod::LEVELS_KEPT);
+        assert_eq!(l.display_rejected.len(), 3);
         l.touch_geometry();
         assert!(!l.prepare_display(&flat, 0.001, false));
         assert_eq!(lod::DISPLAY_BUILDS.get(), before + 4);
+        // One more than `LEVELS_KEPT`: the least recently tried goes, the rest stay.
+        l.touch_geometry();
+        let tols: Vec<f64> = (0..=lod::LEVELS_KEPT).map(|i| 0.001 * f64::powi(2.0, i as i32)).collect();
+        let before = lod::DISPLAY_BUILDS.get();
+        for &tol in &tols {
+            assert!(!l.prepare_display(&flat, tol, false));
+        }
+        assert_eq!(l.display_rejected.len(), lod::LEVELS_KEPT);
+        for &tol in &tols[1..] {
+            assert!(!l.prepare_display(&flat, tol, false));
+        }
+        assert_eq!(lod::DISPLAY_BUILDS.get(), before + tols.len());
+        assert!(!l.prepare_display(&flat, tols[0], false));
+        assert_eq!(lod::DISPLAY_BUILDS.get(), before + tols.len() + 1);
     }
 
     /// A layer held in another system keeps its globe copy in longitude/latitude beside a flat

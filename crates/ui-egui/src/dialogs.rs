@@ -824,17 +824,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
                 close = buttons(app, ui, "Apply", |app| {
                     // Empty keeps the current value; anything else must be a number.
-                    let n = |s: &str, what: &str| -> Result<Option<f64>, String> {
-                        let s = s.trim();
-                        if s.is_empty() {
-                            return Ok(None);
-                        }
-                        s.parse::<f64>()
-                            .ok()
-                            .filter(|v| v.is_finite())
-                            .map(Some)
-                            .ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(what))]))
-                    };
+                    let n = parse_number_field;
                     let (lon, lat, scale) = (n(&app.dialogs.a, "Longitude")?, n(&app.dialogs.b, "Latitude")?, n(&app.dialogs.c, "Scale")?);
                     app.run("map.camera", json!({"lon": lon, "lat": lat, "scale": scale})).map(|_| ())
                 });
@@ -870,10 +860,8 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         ("height", "Height", &d.d),
                         ("speed", "Frame time", &d.e),
                     ] {
-                        let v = v.trim();
-                        if !v.is_empty() {
-                            let n = v.parse::<f64>().ok().filter(|n| n.is_finite());
-                            p[key] = json!(n.ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(label))]))?);
+                        if let Some(n) = parse_number_field(v, label)? {
+                            p[key] = json!(n);
                         }
                     }
                     picked = !app.run("ui.exportOrbit", p)?.is_null();
@@ -2894,15 +2882,22 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                 p[key] = json!(v.trim());
             }
         }
-        if let Some(z) = parse_max_zoom(&app.dialogs.c)? {
+        if let Some(z) = parse_number_field(&app.dialogs.c, "Maximum zoom")? {
             p["maxZoom"] = json!(z);
         }
         app.run("map.addTiles", p).map(|_| ())
     })
 }
 
-/// Parses an optional finite number for Add Tile Layer's Maximum zoom field.
-fn parse_max_zoom(text: &str) -> Result<Option<f64>, String> {
+/// Parses a dialog's optional number field.
+///
+/// Args:
+///     text: What was typed; surrounding spaces are ignored.
+///     what: The field's English name, translated in the message.
+///
+/// Returns:
+///     `None` for an empty field, the number for a finite one, or "{what} must be a number".
+fn parse_number_field(text: &str, what: &str) -> Result<Option<f64>, String> {
     let s = text.trim();
     if s.is_empty() {
         return Ok(None);
@@ -2911,7 +2906,7 @@ fn parse_max_zoom(text: &str) -> Result<Option<f64>, String> {
         .ok()
         .filter(|z| z.is_finite())
         .map(Some)
-        .ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!("Maximum zoom"))]))
+        .ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(what))]))
 }
 
 /// A dialog's multi-line text box. [`buttons`] takes Enter to confirm the dialog, so only
@@ -3330,18 +3325,13 @@ fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> boo
         let first =
             app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
         let offers = [
-            (
-                tl!("Use the project's"),
-                project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string()),
-                "useProject",
-            ),
+            (tl!("Use the project's"), project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string())),
             (
                 tl!("Use the first layer's"),
                 first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
-                "useFirstLayer",
             ),
         ];
-        for (label, crs, _) in offers {
+        for (label, crs) in offers {
             let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
             let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
             let r = match &projection {
@@ -5865,12 +5855,12 @@ mod tests {
         assert!(parse_whole_number("1.5").is_err());
         assert!(parse_whole_number("1,2").is_err());
 
-        assert_eq!(parse_max_zoom(""), Ok(None));
-        assert_eq!(parse_max_zoom("   "), Ok(None));
-        assert_eq!(parse_max_zoom("18"), Ok(Some(18.0)));
-        assert!(parse_max_zoom("abc").is_err());
-        assert!(parse_max_zoom("NaN").is_err());
-        assert!(parse_max_zoom("inf").is_err());
+        assert_eq!(parse_number_field("", "Maximum zoom"), Ok(None));
+        assert_eq!(parse_number_field("   ", "Maximum zoom"), Ok(None));
+        assert_eq!(parse_number_field("18", "Maximum zoom"), Ok(Some(18.0)));
+        assert!(parse_number_field("abc", "Maximum zoom").is_err());
+        assert!(parse_number_field("NaN", "Maximum zoom").is_err());
+        assert!(parse_number_field("inf", "Maximum zoom").is_err());
     }
 
     /// `add_for_editing` rejects decimal row limits like `"1.5"`, and Add Tile Layer rejects

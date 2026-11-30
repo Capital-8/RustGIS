@@ -1198,11 +1198,27 @@ fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
         .any(|line| crate::script_line(line).is_some_and(|parsed| parsed.is_ok_and(|(id, params)| command_uses(&uses, &id, &params))))
 }
 
-/// `uses` on a saved command and, for a `model.run` given its graph inline, on each of the graph's
-/// tool nodes as on a saved model's steps (#2758): that graph is in no saved model, so nothing
-/// else reads it, and an older reader would run its nodes with the option dropped.
+/// `uses` on a saved command and, for a command given a model's graph inline (`model.run`,
+/// `model.new`, `model.save`), on each of the graph's tool nodes as on a saved model's steps
+/// (#2758), and for `model.new` given its `steps` inline, on each step: that graph or those steps
+/// are in no saved model, so nothing else reads them, and an older reader would replay them with
+/// the option dropped.
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
-    uses(id, params) || (id == "model.run" && inline_graph_uses(params, uses))
+    uses(id, params)
+        || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
+        || (id == "model.new" && inline_steps_uses(params, uses))
+}
+
+/// A `model.new`'s inline `steps` read as it reads them: an array of `{tool, params}`, at most
+/// `MAX_NODES` (more is refused there, so needs nothing), each checked by the leaf check only, and
+/// one naming `script.run` skipped, as for a graph's node ([`inline_graph_uses`]).
+fn inline_steps_uses(params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
+    params.get("steps").and_then(Value::as_array).filter(|steps| steps.len() <= crate::model::MAX_NODES).is_some_and(|steps| {
+        steps.iter().any(|step| {
+            let tool = step.get("tool").and_then(Value::as_str).unwrap_or("");
+            tool != "script.run" && uses(tool, step.get("params").unwrap_or(&Value::Null))
+        })
+    })
 }
 
 /// A graph read as the run reads it (`model::graph_from_json_counted`): an object with `nodes`, at
@@ -1274,6 +1290,15 @@ fn sets_terrain_type(layer: &Layer) -> bool {
 /// which draws none but is saved, with its size).
 fn sets_flats(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { flats: Some(_), .. }))
+}
+
+/// Whether a layer generalises its Shaded Relief (#3145): an older reader would light every
+/// landform and save the layer again without the setting.
+fn sets_generalize(layer: &Layer) -> bool {
+    layer
+        .raster
+        .as_ref()
+        .is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { generalize, .. } if *generalize != 0.0))
 }
 
 /// Whether a layer is a window of a Zarr variable following the time slider (#1720): an older
@@ -1349,6 +1374,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_aerial(layer), "shaded-relief-aerial"),
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (sets_flats(layer), "shaded-relief-flats"),
+        (sets_generalize(layer), "shaded-relief-generalize"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
@@ -1388,8 +1414,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg, mut raster_mask, mut class_order) = (false, false, false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
-    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats) =
-        (false, false, false, false, false, false, false);
+    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
+        (false, false, false, false, false, false, false, false);
     for map in maps {
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
@@ -1430,6 +1456,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         aerial |= map.layers.iter().any(sets_aerial);
         terrain_type |= map.layers.iter().any(sets_terrain_type);
         flats |= map.layers.iter().any(sets_flats);
+        generalize |= map.layers.iter().any(sets_generalize);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
@@ -1457,6 +1484,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (aerial, "shaded-relief-aerial"),
         (terrain_type, "shaded-relief-terrain-type"),
         (flats, "shaded-relief-flats"),
+        (generalize, "shaded-relief-generalize"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (pictures, "picture-markers"),
@@ -1883,13 +1911,18 @@ mod tests {
     /// notebook cell and a recorded command: what a project saves as `requires` for each (`None`:
     /// no header).
     fn saved_requires_of_inline_graph(run: &Value) -> Vec<Option<Value>> {
-        let script = format!("# Run\nmodel.run {run}");
+        saved_requires_of_inline("model.run", run)
+    }
+
+    /// `command` with `run` as its parameters, saved as [`saved_requires_of_inline_graph`] saves it.
+    fn saved_requires_of_inline(command: &str, run: &Value) -> Vec<Option<Value>> {
+        let script = format!("# Run\n{command} {run}");
         let base = serde_json::to_value(Project::default()).unwrap();
         [
-            ("tasks", json!([{"name": "Task", "steps": [{"title": "Run", "command": "model.run", "params": run}]}])),
+            ("tasks", json!([{"name": "Task", "steps": [{"title": "Run", "command": command, "params": run}]}])),
             ("tasks", json!([{"name": "Script", "steps": [{"title": "Run", "command": "script.run", "params": {"script": script}}]}])),
             ("notebooks", json!([{"name": "Notebook", "cells": [{"kind": "code", "source": script}]}])),
-            ("gp_history", json!([{"tool": "Run", "params": {}, "command": ["model.run", run], "ok": true, "messages": [], "millis": 0}])),
+            ("gp_history", json!([{"tool": "Run", "params": {}, "command": [command, run], "ok": true, "messages": [], "millis": 0}])),
         ]
         .into_iter()
         .map(|(field, value)| {
@@ -1929,6 +1962,21 @@ mod tests {
             }
             for (index, saved) in saved_requires_of_inline_graph(&graph_of_one_tool(tool, needs_not.clone())).into_iter().enumerate() {
                 assert_eq!(saved, None, "{tool} {needs_not} in container {index}");
+            }
+        }
+    }
+
+    /// `model.new` and `model.save` take a graph inline too, and `model.new` its steps: each
+    /// requires what its tools do, in every container; the default option, nothing.
+    #[test]
+    fn an_inline_graph_or_steps_of_model_new_or_save_requires_what_its_tools_do() {
+        for (system, expected) in [("H3", Some(json!(["dggs-system"]))), ("A5", None)] {
+            let graph = graph_of_one_tool("a5Grid", json!({"system": system}));
+            let steps = json!({"steps": [{"tool": "a5Grid", "params": {"system": system}}]});
+            for (command, params) in [("model.new", &graph), ("model.save", &graph), ("model.new", &steps)] {
+                for (index, saved) in saved_requires_of_inline(command, params).into_iter().enumerate() {
+                    assert_eq!(saved, expected, "{command} {params} in container {index}");
+                }
             }
         }
     }
@@ -2293,7 +2341,7 @@ mod tests {
         let mut edges = nodes_with_last(2, h3());
         edges["graph"]["edges"] = json!(vec![json!({"from": "j", "to": "h", "toPort": "input"}); MAX_EDGES + 1]);
         all(edges, None, "more connections than a run takes");
-        // A node that is itself a `model.run`, nested to the depth the project's JSON allows (128).
+        // A node that is itself a `model.run`, nested 24 levels deep.
         let mut nested = graph_of_one_tool("a5Grid", json!({"system": "H3"}));
         for _ in 0..24 {
             nested = json!({"graph": {"nodes": [{"id": "m", "kind": "tool", "tool": "model.run", "params": nested}]}});
@@ -2306,14 +2354,21 @@ mod tests {
             cycle = json!({"graph": {"nodes": [{"id": "s", "kind": "tool", "tool": "script.run", "params": {"script": script}}]}});
         }
         all(cycle, None, "a script node is not read into");
-        // A script of as many graph lines as a script takes.
+        // A script of as many graph lines as a script takes, the last one needing it: every line is
+        // read. One line more puts that one past what a script takes, so it isn't read.
         let line = format!("model.run {}", graph_of_one_tool("buffer", json!({})));
-        let script = vec![line; crate::cmd::workflows::MAX_SCRIPT_LINES].join("\n");
-        let base = serde_json::to_value(Project::default()).unwrap();
-        let mut document = base;
-        document["tasks"] = json!([{"name": "T", "steps": [{"title": "Run", "command": "script.run", "params": {"script": script}}]}]);
-        let project = Project::from_json(&document.to_string()).unwrap();
-        assert!(serde_json::to_value(&project).unwrap().get("requires").is_none());
+        let last = format!("model.run {}", graph_of_one_tool("a5Grid", json!({"system": "H3"})));
+        let saved = |lines: usize| {
+            let mut script = vec![line.clone(); lines - 1];
+            script.push(last.clone());
+            let mut document = serde_json::to_value(Project::default()).unwrap();
+            let params = json!({"script": script.join("\n")});
+            document["tasks"] = json!([{"name": "T", "steps": [{"title": "Run", "command": "script.run", "params": params}]}]);
+            let project = Project::from_json(&document.to_string()).unwrap();
+            serde_json::to_value(&project).unwrap().get("requires").cloned()
+        };
+        assert_eq!(saved(crate::cmd::workflows::MAX_SCRIPT_LINES), Some(json!(["dggs-system"])));
+        assert_eq!(saved(crate::cmd::workflows::MAX_SCRIPT_LINES + 1), None);
     }
 
     /// All replayable project containers require non-default options only when requested.
@@ -3974,7 +4029,9 @@ mod tests {
         }))
         .unwrap();
         let clean = Layer::new_raster(1, "DEM", raster);
-        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type", "flats"] {
+        for field in
+            ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type", "flats", "generalize"]
+        {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
@@ -3996,6 +4053,7 @@ mod tests {
                     "aerial" => "shaded-relief-aerial",
                     "terrain_type" => "shaded-relief-terrain-type",
                     "flats" => "shaded-relief-flats",
+                    "generalize" => "shaded-relief-generalize",
                     _ => "shaded-relief-effects",
                 };
                 assert_eq!(document["requires"], json!([needs]), "{field}: {document}");

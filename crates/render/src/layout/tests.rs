@@ -3091,6 +3091,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
         aerial: 0.0,
         terrain_type: 0.0,
         flats: None,
+        generalize: 0.0,
     };
     for shadow in [0.0, 1.0] {
         let map = ramp_map(relief(shadow), rustgis_map::raster::Stretch::MinMax);
@@ -3192,6 +3193,7 @@ fn page_settles_with_suns(suns: &[f64]) {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let mut m = Map::new(name.clone());
         assert_eq!(m.add_raster("dem", copy), 1);
@@ -3267,6 +3269,7 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -3324,6 +3327,7 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
             aerial,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
         colorbar_page(&map, Orientation::Horizontal, false, "").data().iter().map(|c| u64::from(*c)).sum::<u64>()
@@ -3361,6 +3365,7 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             aerial: 0.0,
             terrain_type,
             flats: None,
+            generalize: 0.0,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -3655,6 +3660,27 @@ fn dashed_lines_and_outlines_have_gaps() {
     };
     assert_eq!(round(&png(oval(None))), 0, "solid");
     assert!(round(&png(oval(dash))) >= 20, "{}", round(&png(oval(dash))));
+}
+
+/// A layout element's dash pattern under a pixel a round is drawn solid and said once with the
+/// page; a pattern that can be drawn says nothing.
+#[test]
+fn a_layout_dash_drawn_solid_is_said() {
+    let rect = |steps: &[f32]| ElementKind::Rectangle {
+        fill: Rgba::new(0, 0, 0, 0),
+        outline: Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        radius: 0.0,
+        dash: rustgis_map::symbology::Dash::new(steps),
+    };
+    let dashes =
+        |said: &crate::ShadowsSaid| said.notices.iter().filter(|n| n.contains("dashed line(s) drawn solid")).cloned().collect::<Vec<_>>();
+    let (_, said) = crate::shadows_said(|| render(&shape_page(rect(&[0.1, 0.1])), &mut [], 96.0, &PageInfo::default()).unwrap());
+    let solid = dashes(&said);
+    assert_eq!(solid.len(), 1, "{said:?}");
+    assert!(solid[0].contains(": 1 dashed line(s)"), "{solid:?}");
+    let (_, said) = crate::shadows_said(|| render(&shape_page(rect(&[6.0, 6.0])), &mut [], 96.0, &PageInfo::default()).unwrap());
+    assert!(dashes(&said).is_empty(), "{said:?}");
 }
 
 /// A dashed box round a turned text, on one page (#1763): the picture has the box's gaps and
