@@ -7240,15 +7240,15 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     // paging.
     let bytes = if service {
         let label = ps(p, "name").map(str::to_string).unwrap_or_else(|| crate::sources::address_in_message(&url));
-        // A WFS type asked in its own system that the server refuses: said as `service.add` says
-        // it, with the address in degrees to add instead (the app downloaded this answer, so it
-        // isn't asked again here).
+        // A WFS type asked in its own system answered with an exception report (which may refuse
+        // that system): said as `service.add` says it, with how to ask in degrees instead (the app
+        // downloaded this answer, so it isn't asked again here).
         if super::service::is_exception_report(&bytes)
             && let Some(lonlat) = rustgis_data::ogc::wfs_lonlat_fallback(&url)
         {
             let asked = rustgis_data::ogc::asked_system(&url).map(|c| c.label()).unwrap_or_default();
             return Err(format!(
-                "{label}: the server refused its own system ({asked}: it answered with an exception report); add its features asked for in EPSG:4326 instead: the same address, its other parameters kept, with SRSNAME=EPSG:4326 ({})",
+                "{label}: asked in its own system ({asked}), the server answered with an exception report, which may refuse that system; to ask for its features in EPSG:4326 instead, add the same address, its other parameters kept, with SRSNAME=EPSG:4326 ({})",
                 crate::sources::address_in_message(&lonlat)
             ));
         }

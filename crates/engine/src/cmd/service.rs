@@ -633,10 +633,17 @@ pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usi
 /// address it may be prefixed with (`<address>: http status: 400`) set aside.
 #[cfg(not(target_arch = "wasm32"))]
 fn server_refused(e: &str) -> bool {
+    refusal_status(e).is_some()
+}
+
+/// The HTTP status of 400 to 599 a fetch's error `e` is, the address it may be prefixed with set
+/// aside: what is said of a refusal, never the error's text, which may hold the address.
+#[cfg(not(target_arch = "wasm32"))]
+fn refusal_status(e: &str) -> Option<u16> {
     std::iter::once(e)
         .chain(e.match_indices(": ").filter_map(|(at, sep)| e.get(at + sep.len()..)))
         .find_map(cache::http_status)
-        .is_some_and(|status| (400..=599).contains(&status))
+        .filter(|status| (400..=599).contains(status))
 }
 
 /// Whether `bytes` are an OWS or WFS 1.0 exception report (not GML, which a server ignoring the
@@ -687,15 +694,19 @@ pub(crate) fn add_service_layer(
     let fallback = rustgis_data::ogc::wfs_lonlat_fallback(url).filter(|_| refused(&first));
     let (url, (downloaded, drawing)) = match fallback {
         Some(lonlat) => {
+            // Its status only: the error's text may hold the address.
             let why = match &first {
-                Err(e) => e.chars().take(200).collect::<String>(),
-                Ok(_) => "it answered with an exception report".into(),
+                Err(e) => refusal_status(e).map_or_else(|| "an error".to_string(), |status| format!("HTTP {status}")),
+                Ok(_) => "an exception report".into(),
             };
             // Failing too, both are said.
-            let second = fetch(s, &lonlat).map_err(|e| format!("{e} (asked in its own system first: {why})"))?;
+            let second = fetch(s, &lonlat).map_err(|e| format!("{e} (asked in its own system first, it answered {why})"))?;
             let asked = rustgis_data::ogc::asked_system(url).map(|c| c.label()).unwrap_or_default();
+            // The answer may refuse the system or something else: what it was is said, not why.
             s.notify(
-                format!("{name}: the server refused its own system ({asked}: {why}); its features were asked for in EPSG:4326 instead"),
+                format!(
+                    "{name}: asked in its own system ({asked}), the server answered {why}; its features were asked for in EPSG:4326 instead"
+                ),
                 false,
             );
             (lonlat, second)
@@ -2111,8 +2122,9 @@ mod tests {
     /// past the cap or an address refused here.
     #[test]
     fn only_a_servers_refusal_asks_a_wfs_type_again() {
-        for refusal in ["http status: 400", "https://x.org/wfs?a=1: http status: 500", "HTTP 404"] {
+        for (refusal, status) in [("http status: 400", 400), ("https://x.org/wfs?a=1: http status: 500", 500), ("HTTP 404", 404)] {
             assert!(server_refused(refusal), "{refusal}");
+            assert_eq!(refusal_status(refusal), Some(status));
         }
         for other in [
             "https://x.org/wfs?a=1: the pages took too long",

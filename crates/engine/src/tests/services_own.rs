@@ -102,14 +102,15 @@ fn a_wfs_type_whose_system_is_refused_is_asked_in_degrees() {
     // degrees to add instead, not read as a broken file.
     s.downloaded.push((21, refusal.as_bytes().to_vec()));
     let e = s.run("layer.addDownload", &json!({"id": 21, "url": url, "name": "Towns", "service": true})).unwrap_err();
-    assert!(e.starts_with("Towns: the server refused its own system (EPSG:2056") && e.contains("asked for in EPSG:4326 instead"), "{e}");
+    assert!(e.starts_with("Towns: asked in its own system (EPSG:2056), the server answered with an exception report"), "{e}");
+    assert!(e.contains("may refuse that system") && e.contains("EPSG:4326 instead"), "{e}");
     assert!(e.contains("SRSNAME=EPSG:4326"), "{e}");
     s.run("service.add", &json!({"url": format!("{}/refuses", server.base), "layer": "towns", "text": text, "name": "Towns"})).unwrap();
     assert_eq!(first_point(&s, "Towns"), (Crs::LonLat, 7.44, 46.95));
     let said = notices(&s);
     assert!(
-        said.iter()
-            .any(|n| n.starts_with("Towns: the server refused its own system (EPSG:2056") && n.ends_with("asked for in EPSG:4326 instead")),
+        said.iter().any(|n| n.starts_with("Towns: asked in its own system (EPSG:2056), the server answered an exception report")
+            && n.ends_with("asked for in EPSG:4326 instead")),
         "{said:?}"
     );
 }
