@@ -2829,9 +2829,10 @@ pub(crate) mod tests {
         let data = row.iter().chain(&row).copied().collect();
         let r = Raster::new("g", 4, 2, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let at = |lon: f64| r.bilinear(0, Coord::new(lon, 0.0));
-        // A quarter of a cell past the last column's centre (315°), and short of the first's (45°).
-        for lon in [-22.5, 337.5, 22.5] {
-            assert!(at(lon).is_some_and(|v| (v - 32.5).abs() < 1e-9), "{lon}: {:?}", at(lon));
+        // A quarter of a cell past the last column's centre (315°), and a quarter short of the
+        // first's (45°).
+        for (lon, blend) in [(-22.5, 32.5), (337.5, 32.5), (22.5, 17.5)] {
+            assert!(at(lon).is_some_and(|v| (v - blend).abs() < 1e-9), "{lon}: {:?}", at(lon));
         }
         // Inside, as before.
         assert!(at(90.0).is_some_and(|v| (v - 15.0).abs() < 1e-9), "{:?}", at(90.0));
