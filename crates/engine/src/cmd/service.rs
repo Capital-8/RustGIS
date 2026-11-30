@@ -643,7 +643,7 @@ fn server_refused(e: &str) -> bool {
 /// JSON output format would send), told by their first kilobyte.
 pub(crate) fn is_exception_report(bytes: &[u8]) -> bool {
     let head = String::from_utf8_lossy(bytes.get(..1024).unwrap_or(bytes));
-    head.trim_start().starts_with('<') && head.contains("ExceptionReport")
+    head.trim_start_matches('\u{feff}').trim_start().starts_with('<') && head.contains("ExceptionReport")
 }
 
 /// A service layer's features at `url` read whole while the command waits, as [`download_layer`]
@@ -2125,6 +2125,7 @@ mod tests {
             assert!(!server_refused(other), "{other}");
         }
         assert!(is_exception_report(br#"<?xml version="1.0"?><ows:ExceptionReport/>"#));
+        assert!(is_exception_report("\u{feff}<ows:ExceptionReport/>".as_bytes()), "after a byte order mark");
         assert!(!is_exception_report(br#"<wfs:FeatureCollection/>"#));
         assert!(!is_exception_report(b""));
     }
