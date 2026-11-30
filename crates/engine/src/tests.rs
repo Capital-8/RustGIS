@@ -57258,10 +57258,13 @@ fn raster_tools_run_on_another_thread() {
         // The answer is the added layer's, whatever else the command says.
         assert!(there["width"].is_u64() && there["bands"].is_u64(), "{command}: {there}");
         let run = raster_start(&mut s, command, &p).unwrap();
+        let id = run.id;
         let control = Control::new();
         control.cancel();
         let e = run.run(&control).err().unwrap();
         assert!(e.contains("was cancelled"), "{command}: {e}");
+        // Forgotten, as the desktop forgets a run that failed.
+        crate::cmd::workflows::raster_abandon(&mut s, id);
     }
     // Their inputs are read when they start: a missing one is refused then.
     assert!(raster_start(&mut s, "raster.change", &json!({"before": dem, "after": "nowhere"})).err().unwrap().contains("nowhere"));
@@ -57343,9 +57346,11 @@ fn a_mosaic_made_on_another_thread_is_the_one_made_here() {
         let files = || std::fs::read_dir(&dir).unwrap().count();
         let before = files();
         let run = raster_start(&mut s, "raster.mosaic", &p).unwrap();
+        let dropped = run.id;
         let mark = s.notice_mark();
         let made = std::thread::spawn(move || run.run(&Control::new())).join().unwrap().unwrap();
         drop(made);
+        crate::cmd::workflows::raster_abandon(&mut s, dropped);
         assert!(file.is_none() || std::fs::read(&path_there).unwrap() == b"before", "{inputs}");
         assert_eq!(files(), before, "{inputs}: a staged file was left");
         let run = raster_start(&mut s, "raster.mosaic", &p).unwrap();
@@ -57385,7 +57390,13 @@ fn a_mosaic_made_on_another_thread_is_the_one_made_here() {
         assert!(here.contains(why), "{p}: {here}");
         let there = match raster_start(&mut s, "raster.mosaic", &p) {
             Err(e) => (e, false),
-            Ok(run) => (std::thread::spawn(move || run.run(&Control::new())).join().unwrap().err().unwrap(), true),
+            Ok(run) => {
+                let id = run.id;
+                let e = std::thread::spawn(move || run.run(&Control::new())).join().unwrap().err().unwrap();
+                // Forgotten, as the desktop forgets a run that failed.
+                crate::cmd::workflows::raster_abandon(&mut s, id);
+                (e, true)
+            }
         };
         assert_eq!(there, (here, starts), "{p}");
         assert_eq!(s.map().layers.len(), layers, "{p}");
