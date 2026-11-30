@@ -18340,9 +18340,14 @@ fn a_coded_domain_refuses_codes_it_would_leave_out() {
     assert!(err.contains("at most 10000"), "{err}");
     let err = s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["paved", "Paved"], "gravel"]})).unwrap_err();
     assert_eq!(err, "coded is a list of [code, description] pairs");
+    let err = s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["paved", "Paved", "extra"]]})).unwrap_err();
+    assert_eq!(err, "coded is a list of [code, description] pairs");
     let err =
         s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [[null, "None"], ["paved", "Paved"]]})).unwrap_err();
-    assert_eq!(err, "coded: a code for 'surface' can't be null");
+    assert_eq!(err, "coded: a code for 'surface' can't be empty or null");
+    let err =
+        s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["", "None"], ["paved", "Paved"]]})).unwrap_err();
+    assert_eq!(err, "coded: a code for 'surface' can't be empty or null");
     assert!(domains(&s).is_empty(), "a refused domain isn't set");
     s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["paved", "Paved"], ["gravel", "Gravel"]]})).unwrap();
     match domains(&s).first().map(|d| &d.kind) {

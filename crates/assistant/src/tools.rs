@@ -1519,6 +1519,7 @@ mod tests {
         assert_eq!(logins::scrub_error("failed https://clean.invalid/a?layer=roads"), "failed https://clean.invalid/a?layer=roads");
     }
     use super::*;
+    use rustgis_engine::render::rustgis_tiles::logins;
 
     /// A clip keeps whole characters: one straddling the limit is dropped, not cut.
     #[test]
@@ -1527,7 +1528,6 @@ mod tests {
         assert_eq!(clip_bytes("aé", 3), "aé");
         assert_eq!(clip_bytes("abc", 10), "abc");
     }
-    use rustgis_engine::render::rustgis_tiles::logins;
 
     #[test]
     fn results_carry_plain_addresses_not_login_wrappers() {

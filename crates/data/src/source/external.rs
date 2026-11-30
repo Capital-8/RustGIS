@@ -248,8 +248,13 @@ fn run(
             return Err(e);
         }
     };
-    let (stdout, _) = out.join().unwrap_or_default();
-    let (stderr, _) = err.join().unwrap_or_default();
+    let (stdout, out_cut) = out.join().unwrap_or_default();
+    let (stderr, err_cut) = err.join().unwrap_or_default();
+    // Its output is parsed: a part of it is no answer. Its messages are only shown: cut, and said.
+    if out_cut {
+        return Err(std::io::Error::other(format!("{what} printed more than {PIPE_LIMIT} bytes")));
+    }
+    let stderr = crate::process::marked_cut(stderr, err_cut, PIPE_LIMIT);
     Ok(std::process::Output { status, stdout, stderr })
 }
 
@@ -584,17 +589,23 @@ mod tests {
         assert!(out.status.success(), "without a probe a program only runs");
     }
 
-    /// A program that prints more than the limit keeps the start of it and still finishes: its
-    /// pipes are read to the end.
+    /// A program that prints more than the limit still finishes (its pipes are read to the end):
+    /// output past it is an error, not a shorter answer; messages past it keep their start and
+    /// say they were cut.
     #[cfg(unix)]
     #[test]
-    fn output_past_the_limit_is_dropped_and_the_program_finishes() {
+    fn output_past_the_limit_is_refused_and_the_program_finishes() {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "head -c 100000000 /dev/zero; head -c 70000000 /dev/zero >&2; echo done >&2"]);
+        let e = output(c, std::time::Duration::from_secs(120), "printer").unwrap_err();
+        assert!(e.to_string().contains(&format!("printer printed more than {PIPE_LIMIT} bytes")), "{e}");
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "echo small; head -c 70000000 /dev/zero >&2"]);
         let out = output(c, std::time::Duration::from_secs(120), "printer").unwrap();
         assert!(out.status.success());
-        assert_eq!(out.stdout.len() as u64, PIPE_LIMIT);
+        assert_eq!(out.stdout, b"small\n");
         assert_eq!(out.stderr.len() as u64, PIPE_LIMIT, "the limit is per pipe");
+        assert!(out.stderr.ends_with(crate::process::CUT));
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "echo small; echo oops >&2"]);
         let out = output(c, std::time::Duration::from_secs(60), "printer").unwrap();

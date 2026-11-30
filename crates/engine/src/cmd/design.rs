@@ -2247,10 +2247,14 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
         super::at_most("coded", "a coded domain", codes, 10_000)?;
         let mut pairs: Vec<(Value, String)> = Vec::new();
         for c in codes {
-            let given = c.as_array().and_then(|a| a.first()).ok_or("coded is a list of [code, description] pairs")?;
+            let given = c
+                .as_array()
+                .filter(|a| (1..=2).contains(&a.len()))
+                .and_then(|a| a.first())
+                .ok_or("coded is a list of [code, description] pairs")?;
             let code = super::edit::held_default(&fname, &Value::from_json(given), ty)?;
             if code.is_null() {
-                return Err(format!("coded: a code for '{fname}' can't be null"));
+                return Err(format!("coded: a code for '{fname}' can't be empty or null"));
             }
             let desc = c.get(1).and_then(Json::as_str).map(String::from).unwrap_or_else(|| code.to_string());
             pairs.push((code, desc));

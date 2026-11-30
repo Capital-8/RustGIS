@@ -165,8 +165,6 @@ fn spawn_when_free(c: &mut Command, stop: &dyn Fn() -> Option<String>) -> Result
 /// The most of the runner's standard output, and of its standard error, that is kept: past it,
 /// output is an error and messages are cut.
 const PIPE_LIMIT: u64 = if cfg!(test) { 1 << 16 } else { rustgis_data::process::PIPE_LIMIT };
-/// What ends messages cut at [`PIPE_LIMIT`].
-const CUT: &[u8] = b"\n(cut)";
 
 /// Runs `c` to completion, unless `stop` gives a reason first (looked at every 20 ms): then the
 /// process is killed and the reason is the error. Both pipes are drained while it runs.
@@ -209,12 +207,9 @@ fn output_until(mut c: Command, stop: &dyn Fn() -> Option<String>) -> Result<Out
     if cut {
         return Err(format!("the GeoLibre runner printed more than {PIPE_LIMIT} bytes"));
     }
-    let (mut stderr, cut) = err_reader.join().unwrap_or_default();
+    let (stderr, cut) = err_reader.join().unwrap_or_default();
     // Its messages are only shown: kept to the limit, and said to be cut.
-    if cut {
-        stderr.truncate((PIPE_LIMIT as usize).saturating_sub(CUT.len()));
-        stderr.extend_from_slice(CUT);
-    }
+    let stderr = rustgis_data::process::marked_cut(stderr, cut, PIPE_LIMIT);
     Ok(Output { status, stdout, stderr })
 }
 
@@ -385,7 +380,12 @@ pub(crate) fn run_pinned(
         let err = String::from_utf8_lossy(&out.stderr);
         let err = err.trim();
         let err = if err.is_empty() { "the tool stopped unexpectedly" } else { err };
-        return Err(err.lines().take(20).collect::<Vec<_>>().join("\n"));
+        // The first lines, and a word that there were more (or that the program's were cut).
+        let mut shown: Vec<&str> = err.lines().take(20).collect();
+        if err.lines().count() > shown.len() {
+            shown.push("(cut)");
+        }
+        return Err(shown.join("\n"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
@@ -451,6 +451,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_past_the_pipe_limit_is_refused() {
+        use rustgis_data::process::CUT;
         let past = PIPE_LIMIT + 1024;
         let mut c = Command::new("sh");
         c.args(["-c", &format!("head -c {past} /dev/zero")]);
