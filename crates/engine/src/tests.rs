@@ -18342,6 +18342,8 @@ fn a_coded_domain_refuses_codes_it_would_leave_out() {
     assert_eq!(err, "coded is a list of [code, description] pairs");
     let err = s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["paved", "Paved", "extra"]]})).unwrap_err();
     assert_eq!(err, "coded is a list of [code, description] pairs");
+    let err = s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [["paved", 5]]})).unwrap_err();
+    assert_eq!(err, "coded: a description is text");
     let err =
         s.run("data.domain", &json!({"layer": "Roads", "field": "surface", "coded": [[null, "None"], ["paved", "Paved"]]})).unwrap_err();
     assert_eq!(err, "coded: a code for 'surface' can't be empty or null");

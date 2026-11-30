@@ -2717,7 +2717,11 @@ fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
 /// Whether a cached map service's tiles are Web Mercator's own pyramid (zoom 0 at 156543 m/px).
 fn arcgis_mercator_cache(v: &serde_json::Value) -> bool {
     let Some(ti) = v.get("tileInfo") else { return false };
-    let wkid = ti.pointer("/spatialReference/latestWkid").or_else(|| ti.pointer("/spatialReference/wkid")).and_then(|w| w.as_i64());
+    // The first of latestWkid and wkid that RustGIS reads, as an extent's code is chosen.
+    let mercator = |c: u32| matches!(c, 3857 | 102100 | 102113);
+    let wkid = ti
+        .get("spatialReference")
+        .and_then(|r| crate::filegdb::arcgis_codes(r).find(|c| mercator(*c) || crate::filegdb::crs_of_code(*c).is_some()));
     let first = ti.pointer("/lods/0/resolution").and_then(|r| r.as_f64());
     let level0 = ti.pointer("/lods/0/level").and_then(|l| l.as_i64());
     let rows = ti.get("rows").and_then(|r| r.as_i64()).unwrap_or(256);
@@ -5781,6 +5785,16 @@ mod document_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tile cache's code is the first of latestWkid and wkid that RustGIS reads: one it can't
+    /// read falls back to Web Mercator's wkid, and one it reads that isn't Web Mercator stays not.
+    #[test]
+    fn a_mercator_cache_falls_back_to_its_wkid() {
+        let cache = |sr: serde_json::Value| serde_json::json!({"tileInfo": {"rows": 256, "spatialReference": sr, "lods": [{"level": 0, "resolution": 156_543.033_928_041}]}});
+        assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 3857}))));
+        assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 999_999}))));
+        assert!(!arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 4326}))));
+    }
 
     #[test]
     fn capabilities_and_collections_preserve_only_the_explicit_login() {

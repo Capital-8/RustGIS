@@ -2256,7 +2256,11 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
             if code.is_null() {
                 return Err(format!("coded: a code for '{fname}' can't be empty or null"));
             }
-            let desc = c.get(1).and_then(Json::as_str).map(String::from).unwrap_or_else(|| code.to_string());
+            // No description (or null) is the code's own text; one of another kind is refused.
+            let desc = match c.get(1) {
+                None | Some(Json::Null) => code.to_string(),
+                Some(d) => d.as_str().map(String::from).ok_or("coded: a description is text")?,
+            };
             pairs.push((code, desc));
         }
         if pairs.is_empty() {

@@ -2235,7 +2235,7 @@ fn read_vectors_with(file: &Arc<Remote>, extent: &Extent, column: &str, limits: 
         let declared = rg.metadata().num_rows();
         if declared > group_rows as i64 {
             return Err(DataError::Format(format!(
-                "GeoParquet: row group {g} has {declared} rows, more than the {group_rows} read from one"
+                "GeoParquet: row group {g} has {declared} rows, more than the {group_rows} read from one: write it again with smaller row groups"
             )));
         }
         let rows = usize::try_from(declared).unwrap_or(0);
