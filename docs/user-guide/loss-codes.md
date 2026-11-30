@@ -54,7 +54,7 @@ A value could not be kept and was read or written as empty (null). Examples are 
 
 **Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field.
 
-**What to do:** Correct the value or use a destination field that can hold it.
+**What to do:** Correct the value, or where it was written, use a destination field that can hold it.
 
 ### `dropped.calculation-result` { #dropped.calculation-result }
 
@@ -62,7 +62,7 @@ A calculation gave no result for some rows, so the field was left empty there. T
 
 **Where you see it:** Calculate Field; Calculate Geometry Attributes; table statistics; Profile Along Selected Lines.
 
-**What to do:** Correct the expression or check the input rows named in the notice.
+**What to do:** Check the rows the notice names (or its expression, for a calculated field).
 
 ### `dropped.zm` { #dropped.zm }
 

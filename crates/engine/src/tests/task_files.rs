@@ -179,6 +179,38 @@ fn a_recorded_task_import_keeps_only_its_envelope_beside_the_typed_clean() {
     assert_eq!(kept["format"], json!(crate::project::READ_FORMAT));
 }
 
+/// A stray key is dropped also when no step holds a credential, so nothing is rewritten for one:
+/// a `token` beside the steps, or inside one, doesn't reach the record as written. A document of
+/// only the task's keys and its header is kept byte for byte.
+#[test]
+fn a_recorded_task_import_drops_a_stray_key_without_a_step_credential() {
+    const SECRET: &str = "RGSYNTH_stray_unchanged_20261129";
+    let mut top = bare();
+    top["requires"] = json!(["label-weight"]);
+    top["token"] = json!(SECRET);
+    let mut in_step = bare();
+    in_step["steps"][0]["token"] = json!(SECRET);
+    for task in [top, in_step] {
+        let (clean, _) = crate::roles::command("task.import", &json!({"text": task.to_string()}), 0);
+        let params = clean.unwrap_or_else(|| panic!("{task}: kept as written, stray key and all"));
+        let cleaned = params["text"].as_str().unwrap();
+        assert!(!cleaned.contains(SECRET), "{cleaned}");
+        let kept: Value = serde_json::from_str(cleaned).unwrap();
+        assert_eq!(kept["steps"][0]["command"], json!("map.zoomIn"), "{cleaned}");
+        assert_eq!(kept.get("requires"), task.get("requires"), "the header is put back: {cleaned}");
+        let mut s = Session::new(Project::default());
+        import(&mut s, cleaned).unwrap();
+    }
+    // Known keys only, with a header and without a description: no change.
+    let mut known = bare();
+    known["requires"] = json!(["label-weight"]);
+    known["format"] = json!(crate::project::READ_FORMAT);
+    known.as_object_mut().unwrap().remove("description");
+    known["steps"][0].as_object_mut().unwrap().remove("params");
+    let (clean, report) = crate::roles::command("task.import", &json!({"text": known.to_string()}), 0);
+    assert!(clean.is_none() && report.withheld == 0, "{clean:?}");
+}
+
 /// What a recorded `task.import` keeps of `requires` and `format` is only what carries no credential:
 /// one that does is withheld with the whole text, which replays as no task, so a replay can't skip
 /// the capability check by losing the list. A clean list is still kept, rewritten or not.

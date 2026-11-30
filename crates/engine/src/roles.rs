@@ -418,7 +418,7 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
     let Some(text) = v.as_str().filter(|s| s.len() as u64 <= crate::project::max_bytes()) else { return invalid(v, report) };
     // One this RustGIS wouldn't read, or would rewrite without what it doesn't know, stays as
     // written. Only project and map readers read format 2 and refuse a document for what it
-    // requires; for the others it is a format past `FORMAT` (also 2 now). A task's and a model's
+    // requires; for the others it is a format past `FORMAT`. A task's and a model's
     // readers do look at `requires`, so their cleaned copies keep it (`task_document` puts it and
     // `format` back; `model_document` keeps its envelope).
     if crate::project::kept_as_written(text, matches!(kind, Document::Project | Document::Map)) {
@@ -458,7 +458,9 @@ fn text_document<T: DeserializeOwned + Serialize + Durable>(text: &str, depth: u
 }
 
 /// A task document is cleaned through the typed task, as it always was (a key the task doesn't
-/// have is not kept), and then `format` and `requires` are put back from the document: `task.import`
+/// have is not kept, whether or not a step was rewritten: a stray `token` beside the steps would
+/// otherwise reach the record as written), and then `format` and `requires` are put back from the
+/// document: `task.import`
 /// reads them (it refuses a newer format and what `requires` lists that this RustGIS doesn't know),
 /// and the typed copy has neither. Neither is a place for a credential, so a document whose header
 /// holds one is withheld whole (`[parameters withheld]`, which no replay reads as a task), as a
@@ -471,10 +473,17 @@ fn task_document(text: &str, depth: usize) -> Result<(String, Report), String> {
         return Ok((WITHHELD.into(), report));
     }
     let (clean, report) = text_document::<crate::project::Task>(text, depth)?;
-    if clean == text {
-        return Ok((clean, report));
-    }
-    let mut rewritten: Value = serde_json::from_str(&clean).map_err(|e| e.to_string())?;
+    let mut rewritten: Value = if clean == text {
+        // Unchanged: kept byte for byte unless it holds a key the typed task drops.
+        let typed = serde_json::to_value(serde_json::from_str::<crate::project::Task>(text).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        if keys_within(&original, &typed, &header) {
+            return Ok((clean, report));
+        }
+        typed
+    } else {
+        serde_json::from_str(&clean).map_err(|e| e.to_string())?
+    };
     if let (Some(from), Some(to)) = (original.as_object(), rewritten.as_object_mut()) {
         for key in header {
             if let Some(value) = from.get(key) {
@@ -483,6 +492,19 @@ fn task_document(text: &str, depth: usize) -> Result<(String, Report), String> {
         }
     }
     Ok((rewritten.to_string(), report))
+}
+
+/// Whether every key of `original` is one `typed` (its typed copy, serialized) has too, at every
+/// depth, but for the top-level keys in `besides`: a document with none the type drops.
+fn keys_within(original: &Value, typed: &Value, besides: &[&str]) -> bool {
+    match (original, typed) {
+        (Value::Object(o), Value::Object(t)) => {
+            o.iter().all(|(k, v)| besides.contains(&k.as_str()) || t.get(k).is_some_and(|tv| keys_within(v, tv, &[])))
+        }
+        (Value::Array(o), Value::Array(t)) => o.len() == t.len() && o.iter().zip(t).all(|(v, tv)| keys_within(v, tv, &[])),
+        (Value::Object(_) | Value::Array(_), _) => false,
+        _ => true,
+    }
 }
 
 /// Model import has two envelopes; keeps the envelope's other fields and cleans only its model.

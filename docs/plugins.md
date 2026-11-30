@@ -789,10 +789,11 @@ that needs it left out.
   address taken from the one before, runs once per step, up to 64 times. The browser follows
   redirects itself, and the server must allow requests from web pages (CORS).
 
-The commands a plugin runs follow the same rule. A web address it gives one that connects (the
-`url` of `stac.search`, `portal.add`, `layer.addUrl`, `map.addTiles` or `osm.download`, a portal's
-address, a service or catalogue to discover) must be on the internet, or the command is refused
-before anything is read. Every request such a command makes connects only to the internet,
+The commands a plugin runs follow the same rule. A web address it gives one as a parameter that
+connects (the `url` of `stac.search`, `portal.add`, `layer.addUrl`, `map.addTiles` or
+`osm.download`, a portal's address, a service or catalogue to discover) must be on the internet,
+or the command is refused before anything is read; an address inside another parameter is refused
+when it is read, naming it, as every request such a command makes connects only to the internet,
 wherever its name resolves: the address itself, the requests made from it (a listing, a search,
 the next page), those a saved connection sends, and the documents read from it, any `text` the
 plugin supplies and everything they name.

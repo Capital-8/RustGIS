@@ -970,10 +970,18 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
 ];
 
 /// Keys `layout.addElement` takes of any kind though a kind may not read them, so its error does not
-/// list them: `frame`, which the ribbon sends with every kind (a text, picture, rectangle, ellipse,
-/// circle, line or arrow has no frame to read it for, so it is dropped there still), and `name`,
-/// which a kind that isn't a section says it ignores (`say_name_ignored`) rather than refuses.
-const ADD_ACCEPTED_KEYS: &[&str] = &["frame", "name"];
+/// list them: `name`, which a kind that isn't a section says it ignores (`say_name_ignored`) rather
+/// than refuses. A `frame` given to a kind with no frame to read it for (a text, picture,
+/// rectangle, ellipse, circle, line or arrow) is refused as any unread key is; the ribbon sends it
+/// only to the kinds that read it ([`add_element_reads_frame`]).
+const ADD_ACCEPTED_KEYS: &[&str] = &["name"];
+
+/// Whether `layout.addElement` reads a `frame` for an element of `kind`: a north arrow, scale bar,
+/// legend, colorbar, table, chart, grid, extent indicator, section or profile does, the others
+/// refuse one.
+pub fn add_element_reads_frame(kind: &str) -> bool {
+    added_keys(kind).is_none_or(|(_, keys)| keys.contains(&"frame"))
+}
 
 /// Keys read by `layout.addElement` for a north arrow (#3074).
 const ADD_NORTH_ARROW_KEYS: &[&str] = &["layout", "kind", "frame", "x", "y", "w", "h", "background", "style", "fill", "outline"];
@@ -1490,8 +1498,28 @@ mod tests {
             let mut p = base;
             p["kind"] = json!(kind);
             p["layout"] = json!(0);
-            p["frame"] = json!(frame);
+            if super::add_element_reads_frame(kind) {
+                p["frame"] = json!(frame);
+            }
             s.run("layout.addElement", &p).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        }
+
+        // A frame given a kind that has none to read it for is refused, naming the key.
+        for (kind, base, _) in added_kinds() {
+            if super::add_element_reads_frame(kind) {
+                continue;
+            }
+            let mut p = base;
+            p["kind"] = json!(kind);
+            p["frame"] = json!(frame);
+            let err = s.run("layout.addElement", &p).unwrap_err();
+            assert!(err.contains("takes no \"frame\""), "{kind}: {err}");
+        }
+        for kind in ["northArrow", "scaleBar", "legend", "colorbar", "table", "chart", "grid", "extentIndicator", "section", "profile"] {
+            assert!(super::add_element_reads_frame(kind), "{kind}");
+        }
+        for kind in ["text", "dynamicText", "picture", "rectangle", "ellipse", "circle", "line", "arrow"] {
+            assert!(!super::add_element_reads_frame(kind), "{kind}");
         }
 
         // Null counts as not given.
