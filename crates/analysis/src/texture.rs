@@ -86,7 +86,7 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     let limit = max_padded_cells();
     let Some((pw, ph)) = padded_size(w, h, limit) else {
         return Err(format!(
-            "{} is too large for texture shading: with its margins, more than the {limit} cells this computer can hold",
+            "{} is too large for texture shading: with its margins, more than the {limit} cells this computer can hold; clip it to a smaller area first",
             r.name
         ));
     };

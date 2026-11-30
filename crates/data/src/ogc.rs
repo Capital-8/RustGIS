@@ -2694,8 +2694,12 @@ fn merc_to_lonlat(x: f64, y: f64) -> (f64, f64) {
 fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
     let f = |k: &str| e.get(k).and_then(|v| v.as_f64());
     let (x0, y0, x1, y1) = (f("xmin")?, f("ymin")?, f("xmax")?, f("ymax")?);
-    // The first of latestWkid and wkid that RustGIS reads, as a layer's own system is chosen.
-    crate::filegdb::arcgis_codes(e.get("spatialReference")?).find_map(|wkid| match wkid {
+    // The first of latestWkid and wkid that RustGIS reads, as a layer's own system is chosen: an
+    // extent it can't convert in that system has no box, not one read in the other.
+    let mercator = |c: u32| matches!(c, 3857 | 102100 | 102113 | 900913);
+    let wkid = crate::filegdb::arcgis_codes(e.get("spatialReference")?)
+        .find(|c| *c == 4326 || mercator(*c) || crate::filegdb::crs_of_code(*c).is_some())?;
+    match wkid {
         4326 => lonlat_box(x0, y0, x1, y1),
         3857 | 102100 | 102113 | 900913 => {
             let (w, s) = merc_to_lonlat(x0, y0);
@@ -2711,7 +2715,7 @@ fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
             }
             lonlat_box(b.min_x.max(-180.0), b.min_y.max(-90.0), b.max_x.min(180.0), b.max_y.min(90.0))
         }
-    })
+    }
 }
 
 /// Whether a cached map service's tiles are Web Mercator's own pyramid (zoom 0 at 156543 m/px).
@@ -5794,6 +5798,10 @@ mod tests {
         assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 3857}))));
         assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 999_999}))));
         assert!(!arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 4326}))));
+        // An extent its first readable code can't hold has no box, rather than one read in the other.
+        let extent =
+            serde_json::json!({"xmin": 200, "ymin": 40, "xmax": 201, "ymax": 41, "spatialReference": {"latestWkid": 4326, "wkid": 3857}});
+        assert_eq!(arcgis_extent(&extent), None);
     }
 
     #[test]
