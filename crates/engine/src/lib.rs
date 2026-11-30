@@ -3870,10 +3870,12 @@ impl Session {
 
     /// How many loss notices this session has given for each code, including those the notice
     /// queue no longer keeps: compare two of these to learn what a run lost, however much it said.
-    /// A failed command that changed the project takes back its losses with those changes; a
-    /// failed read-only command keeps them. Counted losses ([`Session::notify_counted`]) outlive
-    /// any rollback, and so does one whose notice the queue had already let go: which of those
-    /// described a committed write isn't kept, so it stays counted, erring towards a loss.
+    /// A failed command that is rolled back takes back the losses of the notices it withdraws, but
+    /// keeps those of its errors and of its notices of committed writes; a failed command that
+    /// isn't rolled back (a read-only one) keeps them all. Counted losses
+    /// ([`Session::notify_counted`]) outlive any rollback, and so does one whose notice the queue
+    /// had already let go: which of those described a committed write isn't kept, so it stays
+    /// counted, erring towards a loss.
     pub fn losses_given(&self) -> &[(rustgis_data::loss::LossCode, u64)] {
         &self.losses_given
     }

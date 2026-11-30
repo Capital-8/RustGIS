@@ -564,11 +564,12 @@ impl Layer {
         p.filter(|p| paths::is_local(p))
     }
 
-    /// Whether the layer still needs a local file outside the project: its linked file
-    /// ([`Layer::linked_file`]), or the GeoPackage it was opened from for editing, which Save Edits
-    /// writes back to. A package or layer file that holds the layer says so.
-    pub fn left_linked(&self) -> bool {
-        self.linked_file().is_some() || self.gpkg.as_ref().is_some_and(|g| paths::is_local(&g.path))
+    /// Whether the layer holds its features but saves its edits to a local file: one opened for
+    /// editing from a GeoPackage on this computer, with no linked file of its own
+    /// ([`Layer::linked_file`]). A package or layer file that holds the layer says so: it opens
+    /// with the features, but Save Edits needs that file.
+    pub fn edits_saved_outside(&self) -> bool {
+        self.linked_file().is_none() && self.gpkg.as_ref().is_some_and(|g| paths::is_local(&g.path))
     }
 
     /// The dataset within the linked container.

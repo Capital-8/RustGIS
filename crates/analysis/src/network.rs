@@ -977,9 +977,9 @@ pub struct Similarity {
 
 /// Rows ranked by how close their numeric attributes are to a row's (z-scored Euclidean
 /// distance over `fields`), nearest first, excluding the row itself. Counts progress and checks
-/// Cancel between rows and within wide vectors. Only the `n` nearest so far are kept (a bounded
-/// heap, at most 1,000 entries however many rows the layer has); sorting those at the end is one
-/// indivisible step, checked immediately before and after. Equal-distance rows keep their original
+/// Cancel between rows and within wide vectors. Only the `n` nearest so far are kept (a heap of
+/// `n` entries however many rows the layer has; `data.similar` takes `n` up to 1,000); sorting
+/// those at the end is one indivisible step, checked immediately before and after. Equal-distance rows keep their original
 /// order. Non-finite standardization statistics are refused before ranking any candidates.
 pub fn similar(ds: &Dataset, row: usize, fields: &[usize], n: usize) -> Result<Similarity, String> {
     use crate::control;

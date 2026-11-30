@@ -140,8 +140,9 @@ fn a_group_layer_file_names_the_layers_it_leaves_linked() {
     assert!(raster.embedded.is_some() && raster.path.is_none(), "embedded, not linked");
 }
 
-/// A layer opened for editing from a GeoPackage keeps the file's path to save its edits back to,
-/// so a package names it as left linked; a copied layer beside it isn't named.
+/// A layer opened for editing from a GeoPackage holds its features but keeps the file's path to
+/// save its edits back to, so a package names it as saving its edits outside; a copied layer
+/// beside it isn't named.
 #[test]
 fn a_layer_edited_from_a_geopackage_is_named_as_left_linked() {
     let f = Fixture::new("package-gpkg-edit");
@@ -153,6 +154,7 @@ fn a_layer_edited_from_a_geopackage_is_named_as_left_linked() {
     s.run("gpkg.addLayer", &json!({"path": path, "table": "sites", "name": "Sites"})).unwrap();
     let said = package(&mut s, &f, "project.package", json!({}));
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("Package Project: 1 layer(s) stay linked"), "{}", said[0]);
+    assert!(said[0].starts_with("Package Project: 1 layer(s) edited from a GeoPackage keep their features"), "{}", said[0]);
+    assert!(!said[0].contains("stay linked"), "{}", said[0]);
     assert!(said[0].ends_with(": Sites"), "{}", said[0]);
 }

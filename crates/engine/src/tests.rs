@@ -66139,10 +66139,14 @@ fn gp_batch_says_a_folder_that_is_not_text() {
     let r = s.run("gp.batch", &json!({"tool": "repairGeometry", "inputs": ["Cities"], "folder": 5, "params": {}})).unwrap();
     assert_eq!(r["succeeded"], 1, "{r}");
     assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    // A folder of its own, empty: given as text, it is read as a folder (and ignored beside inputs).
+    let root = std::env::temp_dir().join(format!("rustgis-batch-text-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
     let mark = s.notice_mark();
-    let folder = std::env::temp_dir().display().to_string();
+    let folder = root.display().to_string();
     s.run("gp.batch", &json!({"tool": "repairGeometry", "inputs": ["Cities"], "folder": folder, "params": {}})).unwrap();
     assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A folder batch counts entries that are neither files, folders nor links (a socket here) as

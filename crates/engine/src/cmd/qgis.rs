@@ -1380,7 +1380,8 @@ fn check_fields(
             name,
             format!(
                 "its classes by the expression `{}`, which doesn't fit the layer ({why}): every feature drawn {drawn}",
-                rustgis_map::qgis::quoted_expression(&by.qgis)
+                // Redacted whole before it is cut, so a login it holds can't be cut past the redactor.
+                rustgis_map::qgis::quoted_expression(&crate::Session::redacted(&by.qgis).into_string())
             ),
         );
     }

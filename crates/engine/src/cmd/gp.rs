@@ -2321,10 +2321,21 @@ pub(crate) fn bent_edges(original: &Dataset, converted: &Dataset, work: Crs) -> 
         }
         let (Some(g), Some(h)) = (f.geometry(), c.geometry()) else { continue };
         for ((part, ring), (held, _)) in parts(g).into_iter().zip(parts(h)) {
-            // Each vertex converted once, not once for each edge it ends.
-            let ll: Vec<Option<Coord>> = part.iter().map(|c| to_lonlat.point(*c)).collect();
+            // Each vertex converted once, not once for each edge it ends, keeping only the last
+            // one converted and the first (for a ring's closing edge): the edges come in order.
+            let first = part.first().and_then(|c| to_lonlat.point(*c));
+            let mut last: Option<(usize, Option<Coord>)> = None;
+            let mut at = |i: usize| match last {
+                _ if i == 0 => first,
+                Some((j, ll)) if j == i => ll,
+                _ => {
+                    let ll = part.get(i).and_then(|c| to_lonlat.point(*c));
+                    last = Some((i, ll));
+                    ll
+                }
+            };
             for ((ia, ib), (c0, c1)) in edge_ends(part, ring).zip(edges(held, ring)) {
-                let (Some(Some(a)), Some(Some(b))) = (ll.get(ia).copied(), ll.get(ib).copied()) else { continue };
+                let (Some(a), Some(b)) = (at(ia), at(ib)) else { continue };
                 let (pa, pb) = (lonlat_to_plane(a), lonlat_to_plane(b));
                 // (Also skipped: a length that is no number, a coordinate being missing.)
                 let length = (pb.x - pa.x).hypot(pb.y - pa.y);

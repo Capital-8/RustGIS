@@ -1148,12 +1148,13 @@ pub(crate) fn id_at_home(own: u64, home_top: u64, taken: bool, top: u64, layer: 
     Ok((id, renumbered))
 }
 
-/// The refusal when a feature added offline or in the field needs a new id and none is left above
-/// the layer's highest (`u64::MAX`): the command (Bring Back or Sync) fails, and the project is put
-/// back as it was. Worded for either command, as both reach it through [`id_at_home`].
+/// The refusal when a feature added offline or in the field needs a new id and none below
+/// `i64::MAX` (the largest a GeoPackage or PostGIS feature can have) is left above the highest id
+/// the layer and the added features have: the command (Bring Back or Sync) fails, and the project
+/// is put back as it was. Worded for either command, as both reach it through [`id_at_home`].
 pub(crate) fn exhausted(layer: &str) -> String {
     format!(
-        "layer '{layer}': a feature added offline or in the field needs an id below {}, the largest a GeoPackage or PostGIS feature can have, and none is left above the layer's highest. Nothing was changed",
+        "layer '{layer}': a feature added offline or in the field needs an id below {}, the largest a GeoPackage or PostGIS feature can have, and none is left above the highest id the layer and the added features have. Nothing was changed",
         i64::MAX
     )
 }

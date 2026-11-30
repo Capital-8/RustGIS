@@ -367,10 +367,11 @@ fn read_documents_with(
             parse(text.as_bytes(), read_within)
         } else if left {
             // A refusal here ends the discovery as the loop's other failures do: the layers found
-            // so far are kept, and what the dataset discovery left out is said.
+            // so far are kept, and what the dataset discovery left out is said. Named by the
+            // document refused, as a parse error is.
             let read = match s.left_document(&address) {
                 Ok(read) => read,
-                Err(e) => return result.failed(s, crate::sources::message_with_address(original, &e), dataset.as_ref()),
+                Err(e) => return result.failed(s, crate::sources::message_with_address(&address, &e), dataset.as_ref()),
             };
             let Some(read) = read else {
                 result.next = Some(address);
