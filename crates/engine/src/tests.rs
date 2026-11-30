@@ -17704,9 +17704,10 @@ fn a_publications_colorbar_title_stays_in_the_legends_box() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Over the map a publication's legend box is held to 60% of its frame's height, whichever way its
-/// columns are chosen, a raster's 200-character name as its colorbar's title too: the title's
-/// lines past that are cut (and said), the map frame left where a short name leaves it (#2638).
+/// Over the map a publication's legend box that doesn't fit whole in the room the map leaves free
+/// is held to 60% of its frame's height, a raster's 200-character name as its colorbar's title
+/// too: the title's lines past that are cut (and said), the map frame left where a short name
+/// leaves it (#2638).
 #[test]
 fn a_publications_legend_box_over_the_map_keeps_to_60_percent_of_the_frame() {
     let dir = std::env::temp_dir().join(format!("rustgis-legend-cap-{}", std::process::id()));

@@ -1344,8 +1344,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let card = style == Style::Modular && column.is_some();
     let (card_r, card_pad) = (3.0 * k, 2.5 * k);
     let bar_gap = if ch > 0.0 { 2.0 } else { 0.0 };
-    // Over the map the box is held to `LEGEND_MAX_FRAME` (60%) of the frame's height, except where
-    // a colorbar's floor (`COLORBAR_MM`, 15 mm) needs more beside tall rows: the title's lines
+    // Over the map the box starts held to `LEGEND_MAX_FRAME` (60%) of the frame's height (one that
+    // fits whole in the room the map leaves free may take more, below), except where a colorbar's
+    // floor (`COLORBAR_MM`, 15 mm) needs more beside tall rows: the title's lines
     // count only up to that, less the rows of the legend beside them: the map isn't moved, veiled
     // or scaled for room the box can't have, and each candidate's rows keep their height (the fit
     // test and the placement below). What is past it, the floor's excess too, is said as cut off.
@@ -1817,7 +1818,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         // One column too, when the rectangle holds what the box a legend starts with cuts.
         if let Some(i) = fits.filter(|i| *i > 0 || whole(sizes[0]).0 > at_most_one.0 + 1e-6 || whole(sizes[0]).1 > at_most_one.1 + 1e-6) {
             let (w, h) = whole(sizes[i]);
-            let more = arranged((w.min(wide), h.min(fh * LEGEND_MAX_FRAME)));
+            // Whole, however tall: the free rectangle holds it, over no drawn data (#1379).
+            let more = arranged((w.min(wide), h));
             let new = (shown(&more.1, (w, h)), more.1.3.1);
             if more.1.0.is_some() && new.0 >= score.0 - 1e-6 {
                 (legend_cols, best, score) = (i + 1, more, new);
