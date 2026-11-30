@@ -454,7 +454,7 @@ pub fn wgs84_direct(c: Coord, azimuth_deg: f64, dist_m: f64) -> (Coord, f64) {
 /// The distance (metres) between two nearby lon/lat points on the WGS 84 ellipsoid, for the many
 /// short steps of a long line (a route's): from the ellipsoid's radii of curvature along and across
 /// the meridian at the two points' mean latitude, within a millionth of [`wgs84_distance_m`] for a
-/// step of up to 0.05° in latitude and in longitude below 89°, and [`wgs84_distance_m`] itself for
+/// step of up to 0.05° in latitude and in longitude at or below 89°, and [`wgs84_distance_m`] itself for
 /// any other. It costs a few operations, where a geodesic solve costs about 20 times a haversine.
 /// NaN for a coordinate that isn't finite.
 pub fn wgs84_step_m(a: Coord, b: Coord) -> f64 {
@@ -1580,12 +1580,13 @@ mod tests {
     }
 
     /// A short step measured from the ellipsoid's radii agrees with the geodesic solve to within a
-    /// millionth, at every latitude below 89° and across the antimeridian; a longer step, or one by
-    /// a pole, is the solve itself.
+    /// millionth, at every latitude up to 89° and across the antimeridian (the last degree swept
+    /// more finely, both sides of the equator); a longer step, or one past 89°, is the solve itself.
     #[test]
     fn wgs84_steps_agree_with_the_geodesic() {
         let mut worst: f64 = 0.0;
-        for lat in (-89..=88).map(f64::from) {
+        let near_the_poles = [88.5, 88.95, 89.0].into_iter().flat_map(|lat| [lat, -lat]);
+        for lat in (-89..=88).map(f64::from).chain(near_the_poles) {
             for (dx, dy) in [(0.05, 0.0), (0.0, 0.05), (0.05, 0.05), (-0.03, 0.01), (1e-5, -2e-5)] {
                 for lon in [-179.98, -12.0, 0.0, 179.99] {
                     let (a, b) = (Coord::new(lon, lat), Coord::new(lon + dx, lat + dy));

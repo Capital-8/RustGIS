@@ -52,7 +52,12 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
         .filter(|f| is_asset(f))
         .filter(|f| {
             !named.iter().any(|(n, path)| {
-                if *path { f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) } else { !f.contains('/') && wildcard(n, f) }
+                // A directory with a `*` in it (`crates/*/fixtures/`) covers what is below it too.
+                if *path {
+                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || wildcard(&format!("{n}/*"), f)
+                } else {
+                    !f.contains('/') && wildcard(n, f)
+                }
             })
         })
         .collect()
@@ -108,6 +113,7 @@ mod tests {
         | Test corpus (`crates/map/testdata/generated/`: styles and sample data) | us | MIT |\n\
         | Test images (`crates/x/tests/a.png`, `b.png`) | us | MIT |\n\
         | Root logo (`logo.svg`) | us | MIT |\n\
+        | Every crate's fixtures (`crates/*/fixtures/`) | us | MIT |\n\
         | Prose (`cargo xtask notices`, `tl!(\"x\")`, `/etc/hosts`) | n/a | n/a |\n";
 
     #[test]
@@ -120,6 +126,7 @@ mod tests {
             "icons/deep/b.png",
             "crates/map/testdata/generated/data/marker.png",
             "crates/x/tests/a.png",
+            "crates/x/fixtures/a/b.png",
         ];
         assert_eq!(uncovered(&files, TABLE), Vec::<&str>::new());
     }
