@@ -495,6 +495,11 @@ pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, 
     f64::from(tessellation_width(width_px, map_per_px)) / 2.0 + widest
 }
 
+/// How many tiles past a band's tiles a stroke is looked for whose widening by depth brings it
+/// back over the band's ground ([`collect_layer`]): farther ones aren't looked at, so a tilted
+/// frame's cost follows the features near its view, not the whole layer.
+const BAND_REACH_TILES: f64 = 8.0;
+
 /// Collects one GPU-eligible layer, or one streamed batch of it, into Mesh/Points commands.
 /// `geoms`, `extents`, `rows` and `visible` are the render loop's own (geometries as the CPU
 /// draws them, their cached extents, row filter, extent cull), so the GPU draws exactly the
@@ -541,6 +546,9 @@ pub(crate) fn collect_layer(
     let side = crate::mesh_tiles::tile_side(map_per_px);
     let near = tiling.as_ref().and_then(|t| crate::mesh_tiles::feature_area(t.area, map_per_px));
     let mut farthest = 0f64;
+    // In a band: `near`, and the farthest past it a stroke is looked for ([`BAND_REACH_TILES`]).
+    let band_reach =
+        near.filter(|_| tiling.as_ref().is_some_and(|t| t.band.is_some())).zip(side).map(|(n, side)| (n, side * BAND_REACH_TILES));
     for (row, g) in geoms.iter().enumerate() {
         let Some(g) = g else { continue };
         // Culled on the extent the CPU path culls on (the full geometry's, cached), so both
@@ -557,16 +565,18 @@ pub(crate) fn collect_layer(
         // In a tilted view's band, a stroke past `near` that the shader widens back over the
         // band's ground is taken too, its reach counted (the band is then one mesh, below): left
         // out, the ground near the far edge would lose its widened part.
+        // Only those within `BAND_REACH_TILES` tiles of `near` are looked at, so a tilted frame
+        // doesn't work out the symbol of every row of a large layer; a reach past that (or
+        // unbounded) counts as that far.
         let mut symbol = None;
         if !seen {
             let reaches_in = !marker
-                && near.is_some()
                 && tiling.as_ref().is_some_and(|t| {
-                    t.band.is_some() && {
+                    t.band.is_some() && band_reach.is_some_and(|(near, most)| e.padded(0.0, most).intersects(&near)) && {
                         let s = layer.symbol(row);
                         let reach = t.widened(stroke_reach(g, &s, wireframe, ppp, map_per_px));
                         symbol = Some(s);
-                        reach > 0.0 && reach.is_finite() && e.padded(0.0, reach).intersects(t.area)
+                        reach > 0.0 && e.padded(0.0, band_reach.map_or(0.0, |(_, most)| reach.min(most))).intersects(t.area)
                     }
                 });
             if !reaches_in {
@@ -638,7 +648,10 @@ pub(crate) fn collect_layer(
             // ones past them were taken for the tiles.
             let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features
                 .iter()
-                .filter(|f| visible(&f.extent) || (banded && f.reach.is_finite() && visible(&f.extent.padded(0.0, f.reach))))
+                .filter(|f| {
+                    visible(&f.extent)
+                        || (banded && f.reach > 0.0 && visible(&f.extent.padded(0.0, f.reach.min(side.unwrap_or(0.0) * BAND_REACH_TILES))))
+                })
                 .collect();
             let at = shown.iter().fold(marked, |e, f| e.union(&f.extent));
             let origin = if at.is_empty() { [0.0, 0.0] } else { origin_for(&at, map_per_px)? };
