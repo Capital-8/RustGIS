@@ -5026,7 +5026,12 @@ fn qgis_sources_import_as_their_layers() {
     assert!(said("mixed share", "the tile archive on a network share"), "{notes}");
     assert!(said("mixed share 2", "the tile archive on a network share"), "{notes}");
     assert!(!notes.contains("x.pmtiles: no file there"), "a share isn't looked for: {notes}");
-    assert!(said("drive folder", "the tile archive C:x.pmtiles: give the full path"), "{notes}");
+    // Windows's path resolution already notes a drive's working folder; elsewhere the archive
+    // check does. Either way it asks for a full path and isn't looked for.
+    assert!(
+        said("drive folder", "C:x.pmtiles") && (said("drive folder", "give the full path") || said("drive folder", "give a full path")),
+        "{notes}"
+    );
     assert!(s.project.maps[mine].tiles.iter().any(|t| t.name == "mine"), "{notes}");
     assert!(said("zm", "its geometry's Z and M values: RustGIS keeps x and y"), "{notes}");
     assert!(said("zm", "its fields of a name an earlier field has (1)"), "{notes}");
