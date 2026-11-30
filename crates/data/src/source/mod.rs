@@ -241,6 +241,13 @@ impl Request {
     }
 }
 
+/// Keeps the features of `chunk` whose box in the source's own system meets `own`, as a source
+/// that reads [`Request::own`] itself would have visited them: for a caller walking a source that
+/// visits every feature for that box ([`FeatureSource::visit_request_chunks`]'s default).
+pub fn retain_in_own_box(chunk: &mut Vec<Feature>, own: &Extent) {
+    chunk.retain(|f| f.geometry.as_ref().is_some_and(|g| g.extent().intersects(own)));
+}
+
 /// A box over the whole plane: as [`Request::own`], every feature in the source's own system,
 /// those longitude/latitude can't place included (a map in that system draws them as they are).
 pub fn whole_plane() -> Extent {

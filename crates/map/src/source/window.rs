@@ -183,7 +183,7 @@ fn read_filtered(
     let own = req.own.filter(|(crs, _)| *crs == source.coord_crs()).map(|(_, b)| b);
     let summary = source.visit_request_chunks(req, FILTER_CHUNK_BYTES, &mut |mut chunk| {
         if let Some(b) = own {
-            chunk.retain(|f| f.geometry.as_ref().is_some_and(|g| g.extent().intersects(&b)));
+            rustgis_data::source::retain_in_own_box(&mut chunk, &b);
         }
         scratch.features = chunk.into();
         if strict
