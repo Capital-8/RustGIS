@@ -629,16 +629,9 @@ pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usi
     }
 }
 
-/// A service layer's features at `url` read whole while the command waits, as [`download_layer`]
-/// reads them (in pages, as protocol buffers when an ArcGIS layer lists them), and added with
-/// `p` (a GeoJSON answer under the file name `file` gives it, its axes checked against
-/// `bounds`); then known by `url`, and drawn as its ArcGIS service draws it or said why not
-/// (#2152), each by `name`. With `public`, only internet addresses are fetched. For
-/// `service.add`, and `layer.addUrl` with `"service": true` with no app to leave it to (#1144).
-#[cfg(not(target_arch = "wasm32"))]
-#[expect(clippy::too_many_arguments, reason = "the two adds differ in each of them")]
 /// Whether a fetch's error `e` is the server's refusal, an HTTP status of 400 to 599, the
 /// address it may be prefixed with (`<address>: http status: 400`) set aside.
+#[cfg(not(target_arch = "wasm32"))]
 fn server_refused(e: &str) -> bool {
     std::iter::once(e)
         .chain(e.match_indices(": ").filter_map(|(at, sep)| e.get(at + sep.len()..)))
@@ -653,6 +646,14 @@ pub(crate) fn is_exception_report(bytes: &[u8]) -> bool {
     head.trim_start().starts_with('<') && head.contains("ExceptionReport")
 }
 
+/// A service layer's features at `url` read whole while the command waits, as [`download_layer`]
+/// reads them (in pages, as protocol buffers when an ArcGIS layer lists them), and added with
+/// `p` (a GeoJSON answer under the file name `file` gives it, its axes checked against
+/// `bounds`); then known by `url`, and drawn as its ArcGIS service draws it or said why not
+/// (#2152), each by `name`. With `public`, only internet addresses are fetched. For
+/// `service.add`, and `layer.addUrl` with `"service": true` with no app to leave it to (#1144).
+#[cfg(not(target_arch = "wasm32"))]
+#[expect(clippy::too_many_arguments, reason = "the two adds differ in each of them")]
 pub(crate) fn add_service_layer(
     s: &mut Session,
     p: &Value,
