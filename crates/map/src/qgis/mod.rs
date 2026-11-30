@@ -280,12 +280,17 @@ pub fn set_redactor(redact: fn(&str) -> String) {
 
 /// A style's expression as a note quotes it: trimmed, redacted whole ([`set_redactor`]), then cut
 /// to 80 characters with `…` when longer (one too long to read is longer than the expression
-/// limit, so isn't quoted whole).
+/// limit, so isn't quoted whole). Without a redactor one that would be cut isn't quoted at all
+/// (fails closed): whole, the note is redacted when it is published, but cut it might not be.
 pub fn quoted_expression(expr: &str) -> String {
     let redacted = REDACTOR.get().map(|redact| redact(expr.trim()));
     let e = redacted.as_deref().unwrap_or(expr).trim();
     let shown: String = e.chars().take(80).collect();
-    if shown.len() < e.len() { format!("{shown}…") } else { shown }
+    match (shown.len() < e.len(), redacted.is_some()) {
+        (false, _) => shown,
+        (true, true) => format!("{shown}…"),
+        (true, false) => "…".to_string(),
+    }
 }
 
 /// Renames the Unique Values class `from` of `r` to `to`, with its label, strokes and fills;
