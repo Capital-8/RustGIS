@@ -7248,7 +7248,7 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
         {
             let asked = rustgis_data::ogc::asked_system(&url).map(|c| c.label()).unwrap_or_default();
             return Err(format!(
-                "{label}: the server refused its own system ({asked}: it answered with an exception report); add its features asked for in EPSG:4326 instead (its address with SRSNAME=EPSG:4326: {})",
+                "{label}: the server refused its own system ({asked}: it answered with an exception report); add its features asked for in EPSG:4326 instead: the same address, its other parameters kept, with SRSNAME=EPSG:4326 ({})",
                 crate::sources::address_in_message(&lonlat)
             ));
         }

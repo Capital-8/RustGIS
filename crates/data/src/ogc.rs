@@ -4485,9 +4485,11 @@ impl Pages {
                 // Bound the XML tree while the original feature rows are still held.
                 let Some(schema) = std::str::from_utf8(&bytes)
                     .ok()
-                    // Leading space trimmed, as [`xml`] does; DTDs still refused.
+                    // A byte order mark and leading space set aside, as the other XML readers do;
+                    // DTDs still refused.
                     .and_then(|text| {
-                        crate::xml::parse(text.trim_start(), ParsingOptions { nodes_limit: 4096, ..ParsingOptions::default() }).ok()
+                        let text = text.trim_start_matches('\u{feff}').trim_start();
+                        crate::xml::parse(text, ParsingOptions { nodes_limit: 4096, ..ParsingOptions::default() }).ok()
                     })
                 else {
                     return self.stop("the feature description couldn't be parsed or is too large; the rest aren't read".into());
@@ -7045,15 +7047,16 @@ mod tests {
         <xsd:element name="roads" type="roadsType"/>
     </xsd:schema>"#;
 
-    /// A feature description with space before its root is read as one without: the retry in
-    /// sort order still runs.
+    /// A feature description with space or a byte order mark before its root is read as one
+    /// without: the retry in sort order still runs.
     #[test]
     fn a_wfs_schema_with_leading_space_still_sorts_the_retry() {
         let url = "https://wfs.example.org/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=roads&COUNT=50000";
         let first = br#"{"features":[{"id":"roads.tmp-9","properties":{"record_number":"9"}},{"id":"roads.tmp-2","properties":{"record_number":"2"}}]}"#;
-        let spaced = [b"\n  ".as_slice(), WFS_SORT_SCHEMA].concat();
-        let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
-            match (query_value(next, "REQUEST"), query_value(next, "STARTINDEX"), query_value(next, "SORTBY")) {
+        for lead in ["\n  ", "\u{feff}", "\u{feff}\n "] {
+            let spaced = [lead.as_bytes(), WFS_SORT_SCHEMA].concat();
+            let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
+                match (query_value(next, "REQUEST"), query_value(next, "STARTINDEX"), query_value(next, "SORTBY")) {
                 (Some("DescribeFeatureType"), None, None) => Ok(spaced.clone()),
                 (_, None, None) => Ok(br#"<FeatureCollection numberMatched="3"/>"#.to_vec()),
                 (_, Some("2"), None) => Err("http status: 400".into()),
@@ -7061,11 +7064,12 @@ mod tests {
                 (_, Some("2"), Some("record_number")) => Ok(br#"{"features":[{"id":"roads.tmp-9","properties":{"record_number":3}}]}"#.to_vec()),
                 _ => panic!("unexpected request: {next}"),
             }
-        });
-        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let ids: Vec<_> = doc["features"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["roads.tmp-1", "roads.tmp-2", "roads.tmp-9"], "{note:?}");
-        assert_eq!(note, None);
+            });
+            let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let ids: Vec<_> = doc["features"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, ["roads.tmp-1", "roads.tmp-2", "roads.tmp-9"], "{lead:?}: {note:?}");
+            assert_eq!(note, None);
+        }
     }
 
     /// A server without a natural order needs the same explicit sort from offset zero onward.
