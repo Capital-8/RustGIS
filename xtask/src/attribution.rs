@@ -28,6 +28,13 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     at.ends_with(last)
 }
 
+/// Whether `file` lies below the directory `dir`, each `*` in `dir` matching within one level
+/// (`crates/*/fixtures` holds `crates/x/fixtures/a/b.png`, not `crates/x/y/fixtures/a.png`).
+fn below(dir: &str, file: &str) -> bool {
+    let (levels, parts): (Vec<&str>, Vec<&str>) = (dir.split('/').collect(), file.split('/').collect());
+    parts.len() > levels.len() && levels.iter().zip(&parts).all(|(level, part)| wildcard(level, part))
+}
+
 /// The paths and patterns `ATTRIBUTION.md` names: everything in backticks that has a `/` in it (the
 /// path of a file may hold spaces) or is a single word with a `.` or `*` (a file at the root), each with
 /// a trailing `/` taken off, whether it had a `/` at all, and whether it ended in one (a directory).
@@ -55,7 +62,7 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
                 // A directory with a `*` in it (`crates/*/fixtures/`) covers what is below it too;
                 // a file pattern (`assets/fonts/*.otf`) doesn't.
                 if *path {
-                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || (*dir && wildcard(&format!("{n}/*"), f))
+                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || (*dir && below(n, f))
                 } else {
                     !f.contains('/') && wildcard(n, f)
                 }
@@ -158,6 +165,8 @@ mod tests {
         assert_eq!(uncovered(&files, TABLE), vec!["crates/map/testdata/generated-more/x.png", "iconsx/a.png"]);
         // A file pattern names files, not what a directory of that name holds.
         assert_eq!(uncovered(&["assets/fonts/x.otf/a.png"], TABLE), vec!["assets/fonts/x.otf/a.png"]);
+        // A directory row's `*` stands for one level, not for a path below another directory.
+        assert_eq!(uncovered(&["crates/x/y/fixtures/a.png"], TABLE), vec!["crates/x/y/fixtures/a.png"]);
     }
 
     #[test]

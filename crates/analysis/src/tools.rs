@@ -5083,7 +5083,7 @@ fn simplify_checked(g: &Geometry, tol_m: f64) -> Simplified {
     }
     if matches!(g, Geometry::Line(_) | Geometry::Polygon(_)) {
         let mut broken = false;
-        // Beyond 1e150 plane units (in longitude/latitude, a longitude past about 1e143°; in a
+        // Beyond 1e150 plane units (in longitude/latitude, a longitude past about 9e144°; in a
         // projected system, its own units), the squares in a distance overflow; no place on Earth
         // is within a hair of it.
         const PLANE_LIMIT: f64 = 1e150;
