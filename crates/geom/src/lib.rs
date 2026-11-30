@@ -461,7 +461,9 @@ pub fn wgs84_step_m(a: Coord, b: Coord) -> f64 {
     if !a.is_finite() || !b.is_finite() {
         return f64::NAN;
     }
-    let (dlat, dlon) = (b.y - a.y, wrap_lon(b.x - a.x));
+    // Wrapped only across ±180°: `wrap_lon` rounds a tiny difference to its 180° offset's precision.
+    let dx = b.x - a.x;
+    let (dlat, dlon) = (b.y - a.y, if dx.abs() > 180.0 { wrap_lon(dx) } else { dx });
     if dlat.abs() > 0.05 || dlon.abs() > 0.05 || a.y.abs().max(b.y.abs()) > 89.0 {
         return wgs84_distance_m(a, b);
     }
@@ -1587,7 +1589,7 @@ mod tests {
         let mut worst: f64 = 0.0;
         let near_the_poles = [88.5, 88.95, 89.0].into_iter().flat_map(|lat| [lat, -lat]);
         for lat in (-89..=88).map(f64::from).chain(near_the_poles) {
-            for (dx, dy) in [(0.05, 0.0), (0.0, 0.05), (0.05, 0.05), (-0.03, 0.01), (1e-5, -2e-5)] {
+            for (dx, dy) in [(0.05, 0.0), (0.0, 0.05), (0.05, 0.05), (-0.03, 0.01), (1e-5, -2e-5), (1e-9, 0.0)] {
                 for lon in [-179.98, -12.0, 0.0, 179.99] {
                     let (a, b) = (Coord::new(lon, lat), Coord::new(lon + dx, lat + dy));
                     let exact = wgs84_distance_m(a, b);

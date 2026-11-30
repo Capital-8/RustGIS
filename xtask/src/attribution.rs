@@ -30,16 +30,16 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 
 /// The paths and patterns `ATTRIBUTION.md` names: everything in backticks that has a `/` in it (the
 /// path of a file may hold spaces) or is a single word with a `.` or `*` (a file at the root), each with
-/// a trailing `/` taken off and whether it had a `/` at all.
-fn named(attribution: &str) -> Vec<(&str, bool)> {
+/// a trailing `/` taken off, whether it had a `/` at all, and whether it ended in one (a directory).
+fn named(attribution: &str) -> Vec<(&str, bool, bool)> {
     // Backticks pair up within a line, so a stray one can't shift the pairing of every later row.
     attribution
         .lines()
         .flat_map(|line| line.split('`').skip(1).step_by(2))
         .filter(|t| !t.contains(['\n', '\t']) && !t.starts_with('/'))
         .filter(|t| t.contains('/') || ((t.contains('.') || t.contains('*')) && !t.contains(' ')))
-        .map(|t| (t.trim_end_matches('/'), t.contains('/')))
-        .filter(|(t, _)| !t.is_empty())
+        .map(|t| (t.trim_end_matches('/'), t.contains('/'), t.ends_with('/')))
+        .filter(|(t, _, _)| !t.is_empty())
         .collect()
 }
 
@@ -51,10 +51,11 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
         .copied()
         .filter(|f| is_asset(f))
         .filter(|f| {
-            !named.iter().any(|(n, path)| {
-                // A directory with a `*` in it (`crates/*/fixtures/`) covers what is below it too.
+            !named.iter().any(|(n, path, dir)| {
+                // A directory with a `*` in it (`crates/*/fixtures/`) covers what is below it too;
+                // a file pattern (`assets/fonts/*.otf`) doesn't.
                 if *path {
-                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || wildcard(&format!("{n}/*"), f)
+                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) || (*dir && wildcard(&format!("{n}/*"), f))
                 } else {
                     !f.contains('/') && wildcard(n, f)
                 }
@@ -155,6 +156,8 @@ mod tests {
             "iconsx/a.png",
         ];
         assert_eq!(uncovered(&files, TABLE), vec!["crates/map/testdata/generated-more/x.png", "iconsx/a.png"]);
+        // A file pattern names files, not what a directory of that name holds.
+        assert_eq!(uncovered(&["assets/fonts/x.otf/a.png"], TABLE), vec!["assets/fonts/x.otf/a.png"]);
     }
 
     #[test]

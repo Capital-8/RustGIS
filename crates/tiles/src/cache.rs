@@ -2711,7 +2711,8 @@ mod native {
     }
 
     /// How many fetches may be under way at once from `host`: [`crate::schedule::cap`]'s, except
-    /// that local reads (`""`) may take every worker.
+    /// that local reads (`""`) may take every worker here ([`WORKERS`]), whatever the browser's
+    /// scheduler allows them ([`crate::schedule::LOCAL`]; today both are 32).
     pub(super) fn cap(host: &str) -> usize {
         if host.is_empty() { WORKERS } else { crate::schedule::cap(host) }
     }

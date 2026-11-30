@@ -1314,7 +1314,9 @@ mod spread_tests {
     }
 
     /// A row longer than 65,536 pixels, whose last positions square past 32 bits, gives each
-    /// pixel its least squared distance to the seeds, as reading every seed directly does.
+    /// pixel its least squared distance to the seeds, as reading every seed directly does. On a
+    /// 64-bit host this checks the arithmetic only; the overflow it guards against is wasm32's
+    /// (`u32` squares past 65,535 overflow there, as `checked_mul` shows below).
     #[test]
     fn the_distance_transform_takes_rows_past_65536_pixels() {
         let n = 70_000;
@@ -1324,6 +1326,7 @@ mod spread_tests {
         for &p in &seeds {
             f[p] = 0.0;
         }
+        assert_eq!(65_536u32.checked_mul(65_536), None);
         let mut edt = Edt::default();
         let out = edt.run(&f).to_vec();
         for q in (0..n).step_by(997).chain([65_535, 65_536, 65_537, n - 1]) {
