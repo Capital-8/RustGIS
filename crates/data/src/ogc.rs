@@ -2516,11 +2516,11 @@ pub const MAX_SEARCH_WORDS: usize = 200;
 
 /// A search's words as a catalogue is asked for them, and how many characters were left out:
 /// other control characters and U+FFFE/U+FFFF, which XML can't hold, and those past
-/// [`MAX_SEARCH_WORDS`]. A tab or line break is a space between words, not left out, so the words
-/// on either side stay apart.
+/// [`MAX_SEARCH_WORDS`]. A tab or line break (any control character that is white space) is a
+/// space between words, not left out, so the words on either side stay apart.
 pub fn search_words(words: &str) -> (String, usize, usize) {
     let words = words.trim();
-    let spaced = words.chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c });
+    let spaced = words.chars().map(|c| if c.is_control() && c.is_whitespace() { ' ' } else { c });
     let kept: Vec<char> = spaced.filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
     let left_out = words.chars().count() - kept.len();
     let text: String = kept.iter().take(MAX_SEARCH_WORDS).collect();
@@ -10137,6 +10137,7 @@ mod tests {
         assert_eq!(literal(&"é".repeat(250)), format!("%{}%", "é".repeat(200)));
         // A tab or line break keeps the words apart; another control character is left out.
         assert_eq!(search_words(" a\tb\nc "), ("a b c".to_string(), 0, 0));
+        assert_eq!(search_words("a\u{0B}b\u{0C}c\u{85}d"), ("a b c d".to_string(), 0, 0));
         assert_eq!(search_words("a\u{7}b"), ("ab".to_string(), 1, 0));
         assert_eq!(search_words(&"é".repeat(250)), ("é".repeat(200), 0, 50));
         assert_eq!(search_words("solos"), ("solos".to_string(), 0, 0));
