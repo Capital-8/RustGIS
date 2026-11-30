@@ -108,6 +108,16 @@ pub(crate) fn unplaced_notice(layouts: &[String], frames: &[(String, Option<f64>
     ))
 }
 
+/// Says the frames on the active map now centred where its projection can't show the centre,
+/// after a command changed that projection (`map.projection`, `map.navigation`, `map.viewMode`):
+/// one counted notice for them all (#2711).
+pub(crate) fn say_unplaced_on_active_map(s: &mut Session) {
+    let name = s.map().name.clone();
+    if let Some(said) = unplaced_in_layouts(&s.project.layouts, &s.project.maps, Some(&name)) {
+        s.notify(said, false);
+    }
+}
+
 /// The map frames of every layout centred where their map's projection can't show the centre,
 /// those on the map named `only` alone when given, as one notice ([`unplaced_notice`]): what
 /// opening a project and `map.projection` say (#2711).

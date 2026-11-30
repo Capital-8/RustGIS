@@ -108,10 +108,7 @@ pub fn commands() -> Vec<C> {
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
             // Frames on this map now centred where its projection can't show the centre (a pole
             // on Web Mercator) are drawn centred elsewhere: one counted notice for them all (#2684).
-            let name = s.map().name.clone();
-            if let Some(said) = super::layout::unplaced_in_layouts(&s.project.layouts, &s.project.maps, Some(&name)) {
-                s.notify(said, false);
-            }
+            super::layout::say_unplaced_on_active_map(s);
             if s.auto_cache {
                 super::workspace::fill_cache(s);
             }

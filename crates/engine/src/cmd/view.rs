@@ -87,6 +87,8 @@ pub fn commands() -> Vec<C> {
             // Planar navigation is on a flat map.
             if !fp && m.projection.is_globe() {
                 m.set_projection(rustgis_map::Projection::WebMercator);
+                // Frames on a pole the flat map can't show are said (#2711).
+                super::layout::say_unplaced_on_active_map(s);
             }
             Ok(json!({"mode": if fp { "firstPerson" } else { "planar" }}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -102,7 +104,10 @@ pub fn commands() -> Vec<C> {
             };
             let m = s.map_mut();
             m.set_projection(next);
-            Ok(json!({"projection": m.projection.code(), "label": m.projection.label()}))
+            let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
+            // Frames centred where the new projection can't show the centre are said (#2711).
+            super::layout::say_unplaced_on_active_map(s);
+            Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"mode": "global" (a globe)|"local" (a flat view centred here)}"#),
         C::new("map.walk", "Walk", "Home › Navigate", walk).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"forward"?: steps, "right"?: steps, "up"?: steps (first-person navigation)}"#),
