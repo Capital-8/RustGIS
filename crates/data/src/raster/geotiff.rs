@@ -1484,7 +1484,14 @@ pub fn read_asked_in<R: Read + Seek>(r: R, name: &str, asked: Crs) -> Result<Ras
 /// error, for the caller to say. The image is
 /// decoded once more, on one thread: at the peak, `grey`, the packed `u32`s and the four bands,
 /// six times the band. What `grey` lost as it was read (its `lost`) is left for the caller to say.
+///
+/// A band too large to check is [`DataError::Unsupported`]: undecided, not a colour loss.
 pub fn unpack_rgba(grey: &Raster, bytes: &[u8]) -> Result<Option<Raster>> {
+    unpack_rgba_within(grey, bytes, max_samples())
+}
+
+/// [`unpack_rgba`] holding at most `limit` samples.
+fn unpack_rgba_within(grey: &Raster, bytes: &[u8], limit: usize) -> Result<Option<Raster>> {
     let [band] = &grey.bands[..] else { return Ok(None) };
     if grey.data_type != "UInt32" {
         return Ok(None);
@@ -1506,8 +1513,11 @@ pub fn unpack_rgba(grey: &Raster, bytes: &[u8]) -> Result<Option<Raster>> {
     // Whether the band is packed colour is decided from the raw values first, so a band that
     // isn't (IDs whose no-data value reads past every colour) is never refused as one. An image
     // too large to decode at all can't be told apart.
-    if n > max_samples() {
-        return Err(too_many());
+    // Said as unchecked, not as a loss: the band may not be colour at all.
+    if n > limit {
+        return Err(DataError::Unsupported(format!(
+            "its {w} × {h} pixels are too many to check for packed colours: clip the tool's inputs to a smaller area first"
+        )));
     }
     let DecodingResult::U32(packed) = dec.read_image().map_err(err)? else { return Ok(None) };
     if packed.len() != n {
@@ -1526,7 +1536,7 @@ pub fn unpack_rgba(grey: &Raster, bytes: &[u8]) -> Result<Option<Raster>> {
         return Err(err("it is rotated or skewed, which packed colours aren't split for"));
     }
     // An overview's pixels aren't the image's: its colours come from the whole image, as four bands.
-    if !same_grid || n.saturating_mul(4) > max_samples() {
+    if !same_grid || n.saturating_mul(4) > limit {
         return Err(too_many());
     }
     // A file with no GeoTIFF tags has only a stand-in place, which the rebuilt raster would
@@ -3266,6 +3276,18 @@ mod tests {
                 assert_eq!(back.bands[0].data.get(1).is_some_and(|v| !back.is_valid(*v)), *floats, "{case}, cog");
             }
         }
+    }
+
+    /// A band of IDs too large to decode can't be told from packed colour: it is undecided
+    /// (`Unsupported`), which the caller says without claiming a colour loss.
+    #[test]
+    fn a_band_too_large_to_check_for_packed_colour_is_undecided() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        let mut out = std::io::Cursor::new(Vec::new());
+        TiffEncoder::new(&mut out).unwrap().write_image::<colortype::Gray32>(2, 2, &[1, 2, 3, 0xFFFF_FFFF]).unwrap();
+        let bytes = out.into_inner();
+        let grey = read(std::io::Cursor::new(bytes.clone()), "ids").unwrap();
+        assert!(matches!(unpack_rgba_within(&grey, &bytes, 1), Err(DataError::Unsupported(_))));
     }
 
     /// An RGBA raster written as floats keeps how see-through each pixel is: its alpha is on the

@@ -977,9 +977,9 @@ fn geometry_part_fits(g: &flatgeobuf::Geometry<'_>, kind: GeometryKind, depth: u
     );
     if !from_parts {
         let values = g.xy().map_or(0, |xy| xy.len());
-        // A point is read from its own first coordinate alone, whatever follows it; anything
-        // else reads its xy in pairs.
-        if (kind != K::Point && !values.is_multiple_of(2)) || (kind == K::Point && values < 2) {
+        // Read in pairs. A point the reader would take its first pair of, past a stray value, is
+        // refused too: keeping it would drop that value without a word; refused, it is counted.
+        if !values.is_multiple_of(2) || (kind == K::Point && values < 2) {
             return false;
         }
         // Ends are read only for these kinds, and only when there are two or more of them.
@@ -1374,10 +1374,10 @@ mod geometry_fits_tests {
         assert!(with_ends(GeometryKind::Polygon, &[2, 4]));
     }
 
-    /// A point reads its first coordinate alone, so a third `xy` value doesn't refuse it; the
-    /// same `xy` read as a line does (#3017).
+    /// A point or a line whose `xy` holds a stray third value is refused (and counted), not read
+    /// with the value dropped unsaid (#3017).
     #[test]
-    fn a_point_with_an_odd_xy_fits_and_a_line_does_not() {
+    fn a_point_or_a_line_with_an_odd_xy_is_refused() {
         let odd = |kind| {
             fits(
                 |fbb| {
@@ -1387,14 +1387,15 @@ mod geometry_fits_tests {
                 kind,
             )
         };
-        assert!(odd(GeometryKind::Point));
+        assert!(!odd(GeometryKind::Point));
         assert!(!odd(GeometryKind::LineString));
     }
 
-    /// A file whose point holds a third `xy` value reads through the layer reader: its first
-    /// coordinate, with nothing skipped and no panic (#3017).
+    /// A file whose point holds a third `xy` value reads through the layer reader without a
+    /// panic: the feature is skipped and counted (`skipped`, which the add says), its stray value
+    /// never dropped unsaid (#3017).
     #[test]
-    fn a_point_with_an_odd_xy_reads_through_the_reader() {
+    fn a_point_with_an_odd_xy_is_skipped_and_said() {
         use flatgeobuf::{Feature, FeatureArgs, Header, HeaderArgs};
         let mut fbb = FlatBufferBuilder::new();
         let name = fbb.create_string("p");
@@ -1417,9 +1418,8 @@ mod geometry_fits_tests {
         fbb.finish_size_prefixed(f, None);
         let file = [&[b'f', b'g', b'b', flatgeobuf::VERSION, b'f', b'g', b'b', 0][..], &header, fbb.finished_data()].concat();
         let (ds, report) = crate::io::read_bytes("p.fgb", &file).unwrap();
-        assert_eq!(ds.features.len(), 1, "{report:?}");
-        assert_eq!(report.skipped, 0, "{report:?}");
-        assert_eq!(ds.features.iter().next().unwrap().geometry, Some(crate::Geometry::Point(crate::Coord::new(1.0, 2.0))));
+        let kept = ds.features.iter().filter(|f| f.geometry.is_some()).count();
+        assert_eq!((kept, report.skipped), (0, 1), "{report:?}");
     }
 
     /// Collections nested around a point are followed 32 levels deep and refused past that, so a

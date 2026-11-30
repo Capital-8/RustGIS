@@ -1167,6 +1167,13 @@ fn colours_split(
             rgba
         }
         Ok(None) => bytes.to_vec(),
+        // Undecided: the band may not be colour at all, so no loss is claimed.
+        Err(rustgis_data::DataError::Unsupported(why)) => {
+            messages.push(format!(
+                "{layer_name}: its one band couldn't be checked for packed colours ({why}): it is kept as written; if it holds packed colours, their red byte is lost"
+            ));
+            bytes.to_vec()
+        }
         Err(e) => {
             messages.push(format!(
                 "{layer_name}: its one band of packed colours couldn't be split into red, green and blue bands ({e}): it is kept as one band of 32-bit floats, which lose the red byte"
