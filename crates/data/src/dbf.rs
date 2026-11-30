@@ -155,7 +155,7 @@ pub(crate) fn encoding(cpg: Option<&[u8]>, ldid: u8, notes: &mut crate::loss::No
     let page = (ldid != 0).then(|| ldid_code_page(ldid)).flatten();
     let resolved = page.and_then(DbfEncoding::from_number);
     if cpg.is_some() {
-        let text = "Shapefile: unsupported or empty .cpg; using the .dbf code page, or UTF-8 if unavailable";
+        let text = "unsupported or empty .cpg; using the .dbf code page, or UTF-8 if unavailable";
         notes.push(if ldid == 0 {
             crate::loss::Note::loss(crate::loss::LossCode::AssumedEncoding, text)
         } else {
@@ -175,7 +175,7 @@ pub(crate) fn encoding(cpg: Option<&[u8]>, ldid: u8, notes: &mut crate::loss::No
     });
     notes.push(crate::loss::Note::loss(
         crate::loss::LossCode::AssumedEncoding,
-        format!("Shapefile: unsupported .dbf code page 0x{ldid:02X}{named}; using UTF-8"),
+        format!("unsupported .dbf code page 0x{ldid:02X}{named}; using UTF-8"),
     ));
     DbfEncoding::Utf8
 }
@@ -217,7 +217,7 @@ pub(crate) fn not_utf8_names_note(columns: &[usize], encoding: &str) -> Option<c
     let named: Vec<String> = columns.iter().take(5).map(usize::to_string).collect();
     let more = if columns.len() > 5 { format!(" and {} more", columns.len() - 5) } else { String::new() };
     let text = format!(
-        "Shapefile: {what} read with U+FFFD in place of the bytes that can't be read, in {label} {}{more}; {}",
+        "{what} read with U+FFFD in place of the bytes that can't be read, in {label} {}{more}; {}",
         named.join(", "),
         cause(encoding)
     );
@@ -431,15 +431,20 @@ pub(crate) fn date(field: &[u8]) -> std::result::Result<Option<crate::date::Date
     crate::date::Date::from_ymd(digits(&[y0, y1, y2, y3])?, digits(&[m0, m1])?, digits(&[d0, d1])?).map(Some).ok_or(())
 }
 
-/// A code-page label should be a few bytes. Bound reads even for a hostile sidecar.
-pub(crate) fn read_cpg(path: &std::path::Path, notes: &mut crate::loss::Notes) -> Option<Vec<u8>> {
+/// A code-page label should be a few bytes. Bound reads even for a hostile sidecar. A `.cpg` that
+/// can't be read is said once, with what is used instead: the `.dbf`'s code page (its language
+/// driver `ldid`), or UTF-8, assumed, when it names none.
+pub(crate) fn read_cpg(path: &std::path::Path, ldid: u8, notes: &mut crate::loss::Notes) -> Option<Vec<u8>> {
     match try_read_cpg(path) {
         Ok(bytes) => bytes,
         Err(e) => {
-            // Why it can't be used; what the encoding falls back to, and whether that is assumed,
-            // is said with the `.dbf`'s code page in hand ([`encoding`]), as for one that can't be.
-            notes.push(crate::loss::Note::plain(format!("could not read the .cpg ({e})")));
-            Some(Vec::new())
+            let text = format!("could not read the .cpg ({e}); using the .dbf code page, or UTF-8 if unavailable");
+            notes.push(if ldid == 0 {
+                crate::loss::Note::loss(crate::loss::LossCode::AssumedEncoding, text)
+            } else {
+                crate::loss::Note::plain(text)
+            });
+            None
         }
     }
 }
@@ -603,12 +608,12 @@ mod tests {
         assert!(matches!(encoding(None, 0x6C, &mut notes), DbfEncoding::Utf8));
         assert_eq!(
             notes.texts().collect::<Vec<_>>(),
-            ["Shapefile: unsupported .dbf code page 0x6C (code page 863, DOS French Canadian); using UTF-8"]
+            ["unsupported .dbf code page 0x6C (code page 863, DOS French Canadian); using UTF-8"]
         );
         assert_eq!(notes[0].loss, Some(crate::loss::LossCode::AssumedEncoding));
         let mut notes = crate::loss::Notes::new();
         encoding(None, 0xFF, &mut notes);
-        assert_eq!(notes.texts().collect::<Vec<_>>(), ["Shapefile: unsupported .dbf code page 0xFF; using UTF-8"]);
+        assert_eq!(notes.texts().collect::<Vec<_>>(), ["unsupported .dbf code page 0xFF; using UTF-8"]);
         assert_eq!(notes[0].loss, Some(crate::loss::LossCode::AssumedEncoding));
     }
 
@@ -694,11 +699,11 @@ mod tests {
         let one = not_utf8_names_note(&[3], "UTF-8").unwrap();
         assert_eq!(one.loss, Some(crate::loss::LossCode::ChangedEncoding));
         let one = one.as_str();
-        assert!(one.starts_with("Shapefile: 1 field name isn't valid UTF-8 and was read with U+FFFD"), "{one}");
+        assert!(one.starts_with("1 field name isn't valid UTF-8 and was read with U+FFFD"), "{one}");
         assert!(one.contains("in field 3;"), "{one}");
         let two = not_utf8_names_note(&[3, 7], "UTF-8").unwrap();
         let two = two.as_str();
-        assert!(two.starts_with("Shapefile: 2 field names aren't valid UTF-8 and were read with U+FFFD"), "{two}");
+        assert!(two.starts_with("2 field names aren't valid UTF-8 and were read with U+FFFD"), "{two}");
         assert!(two.contains("in fields 3, 7;"), "{two}");
         assert!(two.ends_with(NO_OTHER_ENCODING), "{two}");
         let many = not_utf8_names_note(&[1, 2, 3, 4, 5, 6, 7], "UTF-8").unwrap();
@@ -708,7 +713,7 @@ mod tests {
         assert_eq!(
             not_utf8_names_note(&[1], "Big5").as_ref().map(crate::loss::Note::as_str),
             Some(
-                "Shapefile: 1 field name isn't valid Big5 and was read with U+FFFD in place of the bytes that can't be read, in field 1; the .cpg or the .dbf's language driver declares Big5"
+                "1 field name isn't valid Big5 and was read with U+FFFD in place of the bytes that can't be read, in field 1; the .cpg or the .dbf's language driver declares Big5"
             )
         );
     }

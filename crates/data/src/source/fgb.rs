@@ -83,7 +83,8 @@ pub(crate) fn header_says_wgs84(path: &Path) -> bool {
     let Ok(reader) = std::fs::File::open(path).map_err(DataError::from).and_then(|f| open_reader(BufReader::new(f))) else { return false };
     let Some(crs) = reader.header().crs() else { return true };
     let org = crs.org().unwrap_or("EPSG");
-    (org.eq_ignore_ascii_case("epsg") && crs.code() == 4326)
+    // WGS 84 3D (EPSG:4979) holds the same longitude/latitude, with heights.
+    (org.eq_ignore_ascii_case("epsg") && matches!(crs.code(), 4326 | 4979))
         || (org.eq_ignore_ascii_case("ogc") && crs.code_string().is_some_and(|c| c.eq_ignore_ascii_case("CRS84")))
         || crs.wkt().is_some_and(|w| crate::raster::wkt::read_wkt(w).is_ok_and(|(c, _)| c == Crs::LonLat))
 }
@@ -976,8 +977,9 @@ fn geometry_part_fits(g: &flatgeobuf::Geometry<'_>, kind: GeometryKind, depth: u
     );
     if !from_parts {
         let values = g.xy().map_or(0, |xy| xy.len());
-        // A point is read from its own first coordinate.
-        if !values.is_multiple_of(2) || (kind == K::Point && values < 2) {
+        // A point is read from its own first coordinate alone, whatever follows it; anything
+        // else reads its xy in pairs.
+        if (kind != K::Point && !values.is_multiple_of(2)) || (kind == K::Point && values < 2) {
             return false;
         }
         // Ends are read only for these kinds, and only when there are two or more of them.
@@ -1371,11 +1373,98 @@ mod geometry_fits_tests {
         assert!(!with_ends(GeometryKind::MultiLineString, &[3, 2]));
         assert!(with_ends(GeometryKind::Polygon, &[2, 4]));
     }
+
+    /// A point reads its first coordinate alone, so a third `xy` value doesn't refuse it; the
+    /// same `xy` read as a line does (#3017).
+    #[test]
+    fn a_point_with_an_odd_xy_fits_and_a_line_does_not() {
+        let odd = |kind| {
+            fits(
+                |fbb| {
+                    let xy = fbb.create_vector(&[1.0, 2.0, 3.0]);
+                    Geometry::create(fbb, &GeometryArgs { xy: Some(xy), type_: kind, ..Default::default() })
+                },
+                kind,
+            )
+        };
+        assert!(odd(GeometryKind::Point));
+        assert!(!odd(GeometryKind::LineString));
+    }
+
+    /// Collections nested around a point are followed 32 levels deep and refused past that, so a
+    /// file can't make the reader recurse without end (#3017).
+    #[test]
+    fn collections_nest_no_deeper_than_the_limit() {
+        let nested = |levels: usize| {
+            fits(
+                |fbb| {
+                    let xy = fbb.create_vector(&[1.0, 2.0]);
+                    let mut g = Geometry::create(fbb, &GeometryArgs { xy: Some(xy), type_: GeometryKind::Point, ..Default::default() });
+                    for _ in 0..levels {
+                        let parts = fbb.create_vector(&[g]);
+                        g = Geometry::create(
+                            fbb,
+                            &GeometryArgs { parts: Some(parts), type_: GeometryKind::GeometryCollection, ..Default::default() },
+                        );
+                    }
+                    g
+                },
+                GeometryKind::GeometryCollection,
+            )
+        };
+        assert!(nested(32));
+        assert!(!nested(33));
+    }
+
+    /// A multi-polygon's parts are read as polygons, so a part's ring end past its coordinates
+    /// refuses the whole feature (#3017).
+    #[test]
+    fn a_multi_polygon_part_with_a_bad_ring_end_is_refused() {
+        let multi = |ends: &'static [u32]| {
+            fits(
+                |fbb| {
+                    let first = square(fbb);
+                    let xy = fbb.create_vector(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+                    let ends = fbb.create_vector(ends);
+                    let second = Geometry::create(
+                        fbb,
+                        &GeometryArgs { xy: Some(xy), ends: Some(ends), type_: GeometryKind::Polygon, ..Default::default() },
+                    );
+                    let parts = fbb.create_vector(&[first, second]);
+                    Geometry::create(fbb, &GeometryArgs { parts: Some(parts), type_: GeometryKind::MultiPolygon, ..Default::default() })
+                },
+                GeometryKind::MultiPolygon,
+            )
+        };
+        assert!(!multi(&[2, 9]));
+        assert!(multi(&[2, 4]));
+    }
 }
 
 #[cfg(test)]
 mod write_tests {
     use super::*;
+
+    /// A header naming WGS 84 3D (EPSG:4979) with no definition says longitude/latitude, so GDAL's
+    /// copy of it isn't said to be converted; another system's code doesn't.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_wgs84_3d_header_says_wgs84() {
+        use flatgeobuf::{FgbCrs, FgbWriter, FgbWriterOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let header = |code: i32| {
+            let options = FgbWriterOptions { crs: FgbCrs { org: Some("EPSG"), code, ..Default::default() }, ..Default::default() };
+            let w = FgbWriter::create_with_options("h", flatgeobuf::GeometryType::Point, options).unwrap();
+            let path = dir.path().join(format!("{code}.fgb"));
+            let mut out = Vec::new();
+            w.write(&mut out).unwrap();
+            std::fs::write(&path, out).unwrap();
+            header_says_wgs84(&path)
+        };
+        assert!(header(4979));
+        assert!(header(4326));
+        assert!(!header(32611));
+    }
 
     /// The browser refuses FlatGeobuf before the writer, whose temporary file aborted the web
     /// app, is made; the desktop writes it.

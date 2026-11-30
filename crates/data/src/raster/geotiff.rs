@@ -1499,25 +1499,35 @@ pub fn unpack_rgba(grey: &Raster, bytes: &[u8]) -> Result<Option<Raster>> {
     }
     let mut dec = Decoder::new(reader(std::io::Cursor::new(bytes)).map_err(err)?).map_err(err)?.with_limits(limits());
     let (w, h) = dec.dimensions().map_err(err)?;
-    if geo_tags(&mut dec)?.affine.is_some() {
-        return Err(err("it is rotated or skewed, which packed colours aren't split for"));
-    }
+    let rotated = geo_tags(&mut dec)?.affine.is_some();
     let n = (w as usize).saturating_mul(h as usize);
-    // An overview's pixels aren't the image's: its colours come from the whole image, as four bands.
-    if grey.overview.is_some() || (grey.width, grey.height) != (w, h) || n.saturating_mul(4) > max_samples() {
-        return Err(err(format!(
-            "its {w} × {h} pixels are too many to hold as four bands: clip the tool's inputs to a smaller area first"
-        )));
+    let too_many =
+        || err(format!("its {w} × {h} pixels are too many to hold as four bands: clip the tool's inputs to a smaller area first"));
+    // Whether the band is packed colour is decided from the raw values first, so a band that
+    // isn't (IDs whose no-data value reads past every colour) is never refused as one. An image
+    // too large to decode at all can't be told apart.
+    if n > max_samples() {
+        return Err(too_many());
     }
     let DecodingResult::U32(packed) = dec.read_image().map_err(err)? else { return Ok(None) };
-    if packed.len() != n || band.data.len() != n {
+    if packed.len() != n {
         return Err(err(format!("its image holds {} values, not {w} × {h}", packed.len())));
     }
+    // The band read holds the image's pixels in order, unless it was read resampled (rotated) or
+    // as an overview: then only the no-data value says which pixels are holes.
+    let same_grid = !rotated && grey.overview.is_none() && (grey.width, grey.height) == (w, h) && band.data.len() == n;
     // No-data, exactly, or hidden by the file's transparency mask (NaN as read).
-    let hole = |i: usize, p: u32| grey.nodata == Some(f64::from(p)) || band.data.get(i).is_some_and(|v| v.is_nan());
+    let hole = |i: usize, p: u32| grey.nodata == Some(f64::from(p)) || (same_grid && band.data.get(i).is_some_and(|v| v.is_nan()));
     let shown = || packed.iter().enumerate().filter(|(i, p)| !hole(*i, **p)).map(|(_, p)| p >> 24);
     if !shown().all(|a| a == 0 || a == 255) || !shown().any(|a| a == 255) {
         return Ok(None);
+    }
+    if rotated {
+        return Err(err("it is rotated or skewed, which packed colours aren't split for"));
+    }
+    // An overview's pixels aren't the image's: its colours come from the whole image, as four bands.
+    if !same_grid || n.saturating_mul(4) > max_samples() {
+        return Err(too_many());
     }
     // A file with no GeoTIFF tags has only a stand-in place, which the rebuilt raster would
     // hold, and be written with, as coordinates.
@@ -1894,7 +1904,6 @@ fn read_image(
         other => return Err(err(format!("{other:?} images aren't supported"))),
     };
     let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok().flatten() == Some(2);
-    // The pixels kept of the grid read (`w` × `h`): a part's, else all of them.
     // The image's extent in the grid's pixels: every k-th pixel's grid passes its edge when k
     // doesn't divide its size.
     let extent = if decimate_by > 1 {
@@ -1902,6 +1911,7 @@ fn read_image(
     } else {
         (f64::from(w), f64::from(h))
     };
+    // The pixels kept of the grid read (`w` × `h`): a part's, else all of them.
     let span = part.map(|p| p.span((w, h), extent));
     let (ow, oh) = span.map_or((w, h), Span::size);
     let n = (ow as usize) * (oh as usize);
@@ -2379,23 +2389,34 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
     // Without alpha or a no-data marker, byte samples cannot keep NaN holes (for example the
     // cells outside a reprojected RGBI image). Keep those samples as floats instead. With alpha,
     // a hole its alpha hides is fine (the cell is see-through), but one under an opaque alpha
-    // would be written as an opaque 0. A pass over the bands: the byte branch asks it last.
-    let byte_holes = || {
+    // would be written as an opaque 0. A pass over the bands, listening for Cancel: the byte
+    // branch asks it once the bands fit bytes, before it copies them.
+    let byte_holes = || -> Result<bool> {
         let counted =
             || written_bands(r, band).iter().any(|b| r.bands.get(*b).is_some_and(|b| b.stats.count < (w as usize) * (h as usize)));
-        r.nodata.is_none()
-            && match (&r.color, r.color.alpha(r.bands.len())) {
-                (ColorHint::Rgb { alpha: false }, _) => counted(),
-                (ColorHint::Rgb { alpha: true }, Some((_, colour))) => colour.into_iter().any(|b| {
-                    r.bands
-                        .get(b)
-                        .zip(r.see_through_cells(b))
-                        .is_some_and(|(band, hidden)| band.data.iter().enumerate().any(|(i, v)| !v.is_finite() && !hidden(i)))
-                }),
-                // No alpha band to hide a hole (alpha declared on three bands).
-                (ColorHint::Rgb { alpha: true }, None) => counted(),
-                _ => false,
+        if r.nodata.is_some() {
+            return Ok(false);
+        }
+        Ok(match (&r.color, r.color.alpha(r.bands.len())) {
+            (ColorHint::Rgb { alpha: false }, _) => counted(),
+            (ColorHint::Rgb { alpha: true }, Some((_, colour))) => {
+                for b in colour {
+                    let (Some(band), Some(hidden)) = (r.bands.get(b), r.see_through_cells(b)) else { continue };
+                    for (i, v) in band.data.iter().enumerate() {
+                        if i % (1 << 20) == 0 {
+                            crate::progress::check()?;
+                        }
+                        if !v.is_finite() && !hidden(i) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                false
             }
+            // No alpha band to hide a hole (alpha declared on three bands).
+            (ColorHint::Rgb { alpha: true }, None) => counted(),
+            _ => false,
+        })
     };
     let all: Vec<usize> = (0..r.bands.len()).collect();
     if every && written_bands(r, band).len() < all.len() {
@@ -2445,8 +2466,9 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     } else if rgb
         && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
+        && (0..3).all(|b| fits_bytes(r, b))
+        && !byte_holes()?
         && let (Some(red), Some(green), Some(blue)) = (bytes(0), bytes(1), bytes(2))
-        && !byte_holes()
     {
         let alpha = if written_bands(r, band).contains(&3) { bytes(3) } else { None };
         let n = (w as usize) * (h as usize);
@@ -2475,15 +2497,23 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
                 let nan_cells = alpha_hits_no_data(r, opaque, &alpha.data);
                 nan_tag.set(nan_cells);
                 let cell = |is_alpha: bool, v: f32| float_cell(r, opaque, nan_cells, is_alpha, v);
-                let mut data = Vec::with_capacity(n * 4);
+                // Reserved first, so a raster this machine can't hold again is an error, and a
+                // cancel is heard while the samples are copied.
+                let mut data = super::room(n.saturating_mul(4), w as usize, h as usize)?;
                 for i in 0..n {
+                    if i % (1 << 20) == 0 {
+                        crate::progress::check()?;
+                    }
                     data.extend([cell(false, at(red, i)), cell(false, at(green, i)), cell(false, at(blue, i)), cell(true, at(alpha, i))]);
                 }
                 put(image(&[0, 1, 2, 3], Sample::Float, fourth())?, &data, f32::to_le_bytes, out)?;
             }
             None => {
-                let mut data = Vec::with_capacity(n * 3);
+                let mut data = super::room(n.saturating_mul(3), w as usize, h as usize)?;
                 for i in 0..n {
+                    if i % (1 << 20) == 0 {
+                        crate::progress::check()?;
+                    }
                     data.extend([at(red, i), at(green, i), at(blue, i)]);
                 }
                 put(image(&[0, 1, 2], Sample::Float, Vec::new())?, &data, f32::to_le_bytes, out)?;
@@ -3201,6 +3231,11 @@ mod tests {
             ("RGBA, NaN under an opaque alpha", rgba([1.0, nan, 2.0], [6.0, 6.0, nan], [255.0; 3]), true),
             ("RGBA, NaN under a clear alpha", rgba([1.0, nan, 2.0], [6.0, nan, 6.0], [255.0, 0.0, 255.0]), false),
             ("RGBA, no NaN", rgba([1.0, 4.0, 2.0], [6.0; 3], [255.0; 3]), false),
+            // Alpha declared on three bands: no alpha band hides a hole.
+            ("three bands hinted RGBA, NaN", raster(rgb([1.0, nan, 2.0], [6.0; 3]), ColorHint::Rgb { alpha: true }), true),
+            ("three bands hinted RGBA, no NaN", raster(rgb([1.0, 4.0, 2.0], [6.0; 3]), ColorHint::Rgb { alpha: true }), false),
+            ("one band, NaN", raster(vec![vec![1.0, nan, 2.0]], ColorHint::Gray), true),
+            ("one band, no NaN", raster(vec![vec![1.0, 4.0, 2.0]], ColorHint::Gray), false),
         ];
         for (case, r, floats) in &cases {
             for (writer, bytes) in [("write", write(r, 0).unwrap()), ("write_all", write_all(r).unwrap())] {
@@ -3211,7 +3246,10 @@ mod tests {
                 let back = read(std::io::Cursor::new(bytes), "back").unwrap();
                 let at = format!("{case}, {writer}");
                 assert_eq!(back.data_type, if *floats { "Float32" } else { "UInt8" }, "{at}");
-                assert_eq!((back.band_count(), &back.color), (r.band_count(), &r.color), "{at}");
+                // Three bands hold no alpha, so alpha declared on them doesn't come back.
+                let three = r.band_count() == 3 && matches!(r.color, ColorHint::Rgb { .. });
+                let color = if three { ColorHint::Rgb { alpha: false } } else { r.color.clone() };
+                assert_eq!((back.band_count(), &back.color), (r.band_count(), &color), "{at}");
                 if *floats {
                     // An alpha band is on the float scale: `rgba_written_as_floats_keeps_its_opacity`.
                     let alpha = if r.color == (ColorHint::Rgb { alpha: true }) { Some(3) } else { None };
@@ -3220,6 +3258,12 @@ mod tests {
                         assert!(band.data.iter().zip(&back.bands[b].data).all(same), "{at}, band {b}: {:?}", back.bands[b].data);
                     }
                 }
+            }
+            // The COG writer keeps a grey band's hole too.
+            if r.bands.len() == 1 {
+                let back = read(std::io::Cursor::new(super::super::cogwrite::write(r, 0).unwrap()), "back").unwrap();
+                assert_eq!(back.data_type, if *floats { "Float32" } else { "UInt8" }, "{case}, cog");
+                assert_eq!(back.bands[0].data.get(1).is_some_and(|v| !back.is_valid(*v)), *floats, "{case}, cog");
             }
         }
     }
