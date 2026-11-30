@@ -308,10 +308,11 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
                 continue;
             };
             for (i, &v) in row.iter().enumerate() {
-                // An alpha with no value is see-through: it counts as 0, so a block half of it
-                // comes out half opaque, not opaque.
-                let v = if plan.alpha == Some(s) && !r.is_valid(v) { 0.0 } else { v };
-                if !valid_in(s, v) {
+                // An alpha with no value is see-through: it counts as 0 and stays in the mean, so
+                // a block half of it comes out half opaque, not opaque.
+                let is_alpha = plan.alpha == Some(s);
+                let v = if is_alpha && !r.is_valid(v) { 0.0 } else { v };
+                if !is_alpha && !valid_in(s, v) {
                     continue;
                 }
                 let k = match arow {
@@ -1738,6 +1739,19 @@ mod tests {
         assert_eq!(opacity(&back, 0), 0.0, "{:?}", back.bands[3].data);
         assert_eq!((opacity(&back, 1), opacity(&back, 2)), (opacity(&r, 1), opacity(&r, 2)), "{:?}", back.bands[3].data);
         assert!(opacity(&back, 2) > 250.0);
+    }
+
+    /// An overview's alpha counts a cell whose alpha is the no-data value as see-through (0): a
+    /// block half of them is half opaque, not opaque.
+    #[test]
+    fn an_overview_counts_a_no_data_alpha_as_see_through() {
+        let bands = vec![vec![10.0; 4], vec![20.0; 4], vec![30.0; 4], vec![0.0, 255.0, 0.0, 255.0]];
+        let r = utm(2, 2, bands, ColorHint::Rgb { alpha: true }, "UInt8", Some(0.0));
+        let p = plan(&r, 0).unwrap();
+        assert_eq!(p.alpha, Some(3));
+        let mut out = vec![0.0; p.bands.len()];
+        block(&r, &p, 2, 0, 0, &mut out);
+        assert!((out[3] - 127.5).abs() < 1.0, "{out:?}");
     }
 
     /// An overview's pixel is the mean of the pixels with a value it covers: none, NaN or infinite
