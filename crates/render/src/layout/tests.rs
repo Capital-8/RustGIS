@@ -10753,7 +10753,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     ];
     for (s, ends) in &near_edges {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        for (_, b) in draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0) {
+        for (_, b) in draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle)) {
             assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= w && b[3] <= h, "{ends:?}: {b:?}");
         }
     }
@@ -10763,7 +10763,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     // goes left of both its names, not above them out of the frame.
     let credit_clear = |(w, h): (f32, f32), s: &Section, ends: SectionEnds, tw: f32| {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        let names = draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0);
+        let names = draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle));
         let (bottom, right) = attribution_inset((w, h), tw, &names);
         let size = crate::ATTRIBUTION_SIZE;
         let (cx, cy) = (crate::attribution_center(w, tw, right), h - bottom - size * 0.9);
@@ -10786,7 +10786,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
                 (SectionLine::Horizontal(at), [(0.0, 50.0), (length, 50.0)])
             };
             let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-            let names = draw_sections(&mut pm, &[(&section(line), ends.to_vec())], 1.0);
+            let names = draw_sections(&mut pm, &[(&section(line), ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle));
             let [(_, a), (_, b)] = names[..] else { panic!("two names") };
             assert!(a[2] <= b[0] + 1e-3 || a[3] <= b[1] + 1e-3, "{length} {vertical}: {a:?} {b:?}");
             let tall = a[3] - a[1];
@@ -10811,7 +10811,7 @@ fn a_section_over_the_ground_is_drawn_through_its_places() {
     assert!(near(trace[0], (40.0, 160.0)) && near(*trace.last().unwrap(), (360.0, 160.0)));
     let section = Section::new("A".into(), line.clone());
     let mut pm = Canvas::new(400, 200).unwrap();
-    let names = draw_sections(&mut pm, &[(&section, trace)], 1.0);
+    let names = draw_sections(&mut pm, &[(&section, trace)], 1.0, Drawn::Shape(&FrameShape::Rectangle));
     let at_vertex = pm.pixmap().pixel(200, 40).unwrap();
     assert!(at_vertex.alpha() > 0, "the line turns there");
     assert_eq!(pm.pixmap().pixel(200, 160).unwrap().alpha(), 0, "not straight from end to end");
@@ -10825,6 +10825,92 @@ fn a_section_over_the_ground_is_drawn_through_its_places() {
     assert_eq!(why, "it runs outside the frame");
     let why = section_trace(&map, &cam, (w, h), Drawn::Shape(&FrameShape::Circle), &line).unwrap_err();
     assert_eq!(why, "it runs outside the frame");
+}
+
+/// The names of a section over the ground are whole inside the frame's shape and clear of each other,
+/// wherever the line ends; where there is no room for both, neither is drawn, and that is said.
+#[test]
+fn a_ground_sections_names_are_in_the_shape_and_apart() {
+    let (w, h) = (400.0, 200.0);
+    let map = Map::new("m");
+    let at = Coord::new(0.0, 0.0);
+    let cam = frame_camera(&map, at, 1e6, 0.0, 0.0);
+    let ll = |(x, y): (f64, f64)| map.to_lonlat(cam.to_map(x, y, w, h)).unwrap();
+    let names = |shape: Drawn, places: &[(f64, f64)], ppp: f64| {
+        let line = SectionLine::Path(places.iter().map(|&p| ll(p)).collect());
+        let trace = section_trace(&map, &cam, (w, h), shape, &line).unwrap();
+        let mut pm = Canvas::new((w * ppp) as u32, (h * ppp) as u32).unwrap();
+        draw_sections(&mut pm, &[(&Section::new("A".into(), line), trace)], ppp, shape).into_iter().map(|(_, b)| b).collect::<Vec<_>>()
+    };
+    let apart = |a: &[f32; 4], b: &[f32; 4]| a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1];
+    // Ends 1 mm inside a round frame's edge, at the right and at a slant, where the box's corners
+    // would be past it.
+    let in_circle = |b: &[f32; 4]| {
+        [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].iter().all(|&(x, y)| (x - 200.0).hypot(y - 100.0) <= 100.01)
+    };
+    let r = 100.0 - PT_PER_MM;
+    let rim = |deg: f64| (200.0 + r * deg.to_radians().cos(), 100.0 + r * deg.to_radians().sin());
+    for (from, to) in [(180.0, 0.0), (225.0, 45.0), (250.0, 290.0), (90.0, 270.0)] {
+        for ppp in [1.0, 2.0] {
+            let got = names(Drawn::Shape(&FrameShape::Circle), &[rim(from), rim(to)], ppp);
+            let [a, b] = &got[..] else { panic!("two names: {got:?}") };
+            assert!(in_circle(a) && in_circle(b) && apart(a, b), "{from} {to}: {got:?}");
+        }
+    }
+    // Back along itself, and round to where it began.
+    let rect = Drawn::Shape(&FrameShape::Rectangle);
+    for places in [&[(100.0, 100.0), (300.0, 100.0), (100.0, 100.0)][..], &[(100.0, 100.0), (200.0, 100.0), (150.0, 40.0), (100.5, 100.0)]]
+    {
+        let got = names(rect, places, 1.0);
+        let [a, b] = &got[..] else { panic!("two names: {got:?}") };
+        assert!(apart(a, b), "{places:?}: {got:?}");
+    }
+    // One with room keeps its names at its ends.
+    let got = names(rect, &[(100.0, 100.0), (300.0, 100.0)], 1.0);
+    assert!((got[0][0] - 101.0).abs() < 0.1 && (got[1][2] - 299.0).abs() < 0.1, "{got:?}");
+    // A layer's polygon only a little wider than the line has no room for them.
+    let slot = [vec![(0.1, 0.495), (0.9, 0.495), (0.9, 0.505), (0.1, 0.505)]];
+    assert_eq!(names(Drawn::Rings(&slot), &[(100.0, 100.0), (300.0, 100.0)], 1.0), Vec::<[f32; 4]>::new());
+
+    let page = |shape: FrameShape| {
+        let mut l = Layout::new("Layout", 200.0, 200.0);
+        let line = SectionLine::Line([ll((150.0, 100.0)), ll((250.0, 100.0))]);
+        let id =
+            l.add("Frame", (0.0, 0.0, w / PT_PER_MM, h / PT_PER_MM), frame_kind_with(at, 1e6, shape, vec![Section::new("A".into(), line)]));
+        (l, id)
+    };
+    let gaps = |shape| sections_not_drawn(&page(shape).0, &[Map::new("m")]);
+    assert!(gaps(FrameShape::Circle).is_empty() && gaps(FrameShape::Rectangle).is_empty());
+    let [slot] = slot;
+    let gaps = gaps(FrameShape::Polygon(slot));
+    assert!(gaps.len() == 1 && gaps[0].names_only, "{gaps:?}");
+    let note = sections_notice(&gaps.into_iter().map(|g| (g, 1)).collect(), 1).unwrap();
+    assert_eq!(note, "1 section line(s) drawn without names: 'A' of Frame (1): the frame has no room for them near the line's ends");
+}
+
+/// A map frame of map "m" with these section lines.
+fn frame_kind_with(center: Coord, scale: f64, shape: FrameShape, sections: Vec<Section>) -> ElementKind {
+    use rustgis_map::layout::{FRAME_BORDER_COLOR, FRAME_BORDER_WIDTH, INDICATOR_COLOR, INDICATOR_WIDTH};
+    ElementKind::MapFrame {
+        map: "m".into(),
+        center,
+        scale,
+        shape,
+        grid: None,
+        grids: Vec::new(),
+        sections,
+        extent_of: None,
+        extent_color: INDICATOR_COLOR,
+        extent_width: INDICATOR_WIDTH,
+        extent_fill: None,
+        more_extents: Vec::new(),
+        extent_numbers: false,
+        hide_graticule: false,
+        border_color: FRAME_BORDER_COLOR,
+        border_width: FRAME_BORDER_WIDTH,
+        bearing: 0.0,
+        pitch: 0.0,
+    }
 }
 
 /// One isn't drawn, and why is said, where its frame's shape, its projection's reach or the edge of a
