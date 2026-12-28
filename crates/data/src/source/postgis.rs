@@ -3218,7 +3218,7 @@ impl PostgisSource {
             );
             let read_row = |r: &postgres::Row, id: i64, w: &Written<'_>| -> std::result::Result<ReadBack, String> {
                 let version = r.try_get(cols.len()).map_err(|e| e.to_string())?;
-                let place = r.try_get(cols.len() + 1).map_err(|e| e.to_string())?;
+                let place = place_hash(r.try_get(cols.len() + 1).map_err(|e| e.to_string())?);
                 let mut unread = Vec::new();
                 let after_wkb = wkb_fingerprint(row_wkb(r));
                 // Skip decoding WKB on attribute-only updates when the geometry fingerprint is unchanged.
@@ -3296,7 +3296,7 @@ impl PostgisSource {
                     place,
                     change: stored_change(row, w.sent, &mapped, assigned, moved),
                     moments,
-                    unread,
+                    unread: unread.into_iter().enumerate().filter(|(_, n)| *n > 0).collect(),
                     lost: if w.wrote_geom || moved { lost } else { Lost::default() },
                     kept,
                     left_out,
@@ -3334,19 +3334,28 @@ impl PostgisSource {
             // Committed: from here on nothing fails the save. A deferred constraint trigger that
             // wrote one of the rows as the transaction committed left it at another place, with the
             // same version when the trigger has no exception block. Only such rows are read again,
-            // with any another connection changed since: the layer then holds each as it is now, at
-            // its version. A row that can't be read keeps what was sent, at a version no row has,
-            // so a later save finds a conflict instead of writing over what the database holds.
+            // along with any that another connection changed since: the layer then holds each as it
+            // is now, at its version. A row that can't be read, or checked, keeps what was sent, at
+            // a version no row has, so a later save finds a conflict instead of writing over what
+            // the database holds. Cancel ends the check the same way: the save is done.
             if !keys.is_empty() {
                 match rows_moved(c, &format!("SELECT {k}::int8, xmin::text::int8, {ROW_PLACE} FROM {from} WHERE {k} = ANY($1::int8[])"), &keys, &finals) {
-                    Err(_) => saved.unchecked = true,
-                    Ok(late) if late.is_empty() => {}
-                    Ok(late) => {
+                    None => {
+                        saved.unchecked = finals.len();
+                        for was in finals.values_mut() {
+                            was.version = NO_VERSION;
+                        }
+                    }
+                    Some(late) if late.is_empty() => {}
+                    Some(late) => {
                         use postgres::fallible_iterator::FallibleIterator;
                         let mut missing: std::collections::HashSet<i64> = late.iter().copied().collect();
                         if let Ok(mut rows) = c.query_raw(read_sql.as_str(), [&late]) {
                             // An error ends the read: the rows not yet read stay missing.
                             while let Ok(Some(r)) = rows.next() {
+                                if crate::progress::check().is_err() {
+                                    break;
+                                }
                                 let Ok(id) = r.try_get::<_, i64>(0) else { continue };
                                 let (Some(w), Some(was)) = (written.get(&id), finals.get_mut(&id)) else { continue };
                                 let Ok(read) = read_row(&r, id, w) else { continue };
@@ -3376,7 +3385,9 @@ impl PostgisSource {
                 zm_left_out += usize::from(read.left_out);
                 parts += usize::from(read.lost.part);
                 saved.read_notes.count_infinite_zm(read.lost.infinite.into());
-                super::add_unread_dates(&mut unread, &read.unread);
+                for (field, n) in read.unread {
+                    super::unread_dates_by(&mut unread, field, n);
+                }
                 if let Some(change) = read.change {
                     saved.read_back.insert(w.row, change);
                 }
@@ -3483,9 +3494,17 @@ impl StoredChange {
     }
 }
 
-/// Where a row's current version is stored: another place once anything writes the row, also a
-/// trigger in the transaction that wrote it before, which leaves `xmin` as it was.
+/// Where a row's version is stored, its `tableoid` and `ctid`. Every write moves it, including a
+/// trigger's in the transaction that wrote the row, which leaves `xmin` as it was.
 const ROW_PLACE: &str = "tableoid::text || ctid::text";
+
+/// A [`ROW_PLACE`] as a number, which takes no allocation for each row held.
+fn place_hash(place: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    place.hash(&mut h);
+    h.finish()
+}
 
 /// A version no row has (`xmin` is never negative): the next save of the row is a conflict.
 const NO_VERSION: i64 = -1;
@@ -3493,12 +3512,13 @@ const NO_VERSION: i64 = -1;
 /// A saved row, read back.
 struct ReadBack {
     version: i64,
-    /// [`ROW_PLACE`].
-    place: String,
+    /// Its [`place_hash`].
+    place: u64,
     change: Option<StoredChange>,
     /// The date-times stored as the moments expected, by field.
     moments: Vec<(usize, crate::date::DateTime)>,
-    unread: Vec<usize>,
+    /// The date fields with a value read as empty, and how many: only those, as one is held a row.
+    unread: Vec<(usize, usize)>,
     lost: Lost,
     /// Whether the table keeps heights or measures the layer's shape lacks ([`Saved::zm_kept`]).
     kept: bool,
@@ -3507,29 +3527,29 @@ struct ReadBack {
 }
 
 impl ReadBack {
+    /// What it takes while the save holds it, with its key.
     fn bytes(&self) -> u64 {
-        self.change.as_ref().map_or(0, |c| c.bytes() as u64)
+        size_of::<(i64, Self)>()
+            .saturating_add(self.moments.capacity().saturating_mul(size_of::<(usize, crate::date::DateTime)>()))
+            .saturating_add(self.unread.capacity().saturating_mul(size_of::<(usize, usize)>()))
+            .saturating_add(self.change.as_ref().map_or(0, StoredChange::bytes)) as u64
     }
 }
 
 /// The keys of the rows of `finals` that `sql` (key, version, place) no longer finds as they were
-/// read: written since, or gone.
-fn rows_moved(
-    c: &mut postgres::Client,
-    sql: &str,
-    keys: &[i64],
-    finals: &std::collections::HashMap<i64, ReadBack>,
-) -> std::result::Result<Vec<i64>, postgres::Error> {
+/// read: written since, or gone. `None` when they couldn't all be looked at (an error, or Cancel).
+fn rows_moved(c: &mut postgres::Client, sql: &str, keys: &[i64], finals: &std::collections::HashMap<i64, ReadBack>) -> Option<Vec<i64>> {
     use postgres::fallible_iterator::FallibleIterator;
     let mut moved: std::collections::HashSet<i64> = keys.iter().copied().collect();
-    let mut rows = c.query_raw(sql, [&keys])?;
-    while let Some(r) = rows.next()? {
-        let (id, version, place): (i64, i64, &str) = (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);
-        if finals.get(&id).is_some_and(|was| was.version == version && was.place == place) {
+    let mut rows = c.query_raw(sql, [&keys]).ok()?;
+    while let Some(r) = rows.next().ok()? {
+        crate::progress::check().ok()?;
+        let (id, version, place): (i64, i64, &str) = (r.try_get(0).ok()?, r.try_get(1).ok()?, r.try_get(2).ok()?);
+        if finals.get(&id).is_some_and(|was| was.version == version && was.place == place_hash(place)) {
             moved.remove(&id);
         }
     }
-    Ok(moved.into_iter().collect())
+    Some(moved.into_iter().collect())
 }
 
 /// What a row's geometry lost as it was read.

@@ -98,8 +98,9 @@ pub struct Saved {
     /// Rows the database changed or deleted as the save committed that couldn't be read again. The
     /// next save of one is a conflict.
     pub changed_unread: usize,
-    /// Whether the rows couldn't be checked for such changes after the commit.
-    pub unchecked: bool,
+    /// The rows written, when they couldn't be checked for such changes after the commit. The next
+    /// save of one is a conflict.
+    pub unchecked: usize,
     /// The layer's fields the table has no column for, which weren't saved.
     pub skipped_fields: Vec<String>,
     /// For each of the layer's fields, the date-times at an offset other than UTC's written to a

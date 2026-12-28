@@ -1116,6 +1116,50 @@ fn postgis_readback_deferred_trigger_live() {
     assert_eq!(name, "at commit");
 }
 
+/// When the rows can't be checked after the commit, the save stands and says so, and none of them
+/// is written over later: what the trigger stored isn't known.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table and role creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_readback_unchecked_after_commit_live() {
+    let Some(mut live) = ExportDb::open(&["unchecked", "unchecked_pid"]) else { return };
+    let (table, pids) = (format!("public.{}", live.tables[0]), format!("public.{}", live.tables[1]));
+    let role = format!("{}_role", live.tables[0]);
+    // At commit the trigger leaves the connection as a role that can't read the table.
+    live.db
+        .batch_execute(&format!(
+            "DROP ROLE IF EXISTS {role}; CREATE ROLE {role} NOLOGIN; CREATE TABLE {pids} (pid int); \
+             CREATE TABLE {table} (id int PRIMARY KEY, name text, n int, geom geometry(Point, 4326)); \
+             INSERT INTO {table} SELECT i, 'seed', i, ST_SetSRID(ST_MakePoint(i, i), 4326) FROM generate_series(1, 2) i; \
+             CREATE FUNCTION pg_temp.at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+               IF NEW.name <> upper(NEW.name) THEN UPDATE {table} SET name = upper(name) WHERE id = NEW.id; \
+                 INSERT INTO {pids} VALUES (pg_backend_pid()); PERFORM set_config('role', '{role}', false); \
+               END IF; RETURN NULL; END $$; \
+             CREATE CONSTRAINT TRIGGER at_commit AFTER UPDATE ON {table} \
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.at_commit();"
+        ))
+        .unwrap();
+    let mut s = live.session();
+    s.run("pg.addLayer", &json!({"table": table, "name": "T"})).unwrap();
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "oak"})).unwrap();
+    let mark = s.notice_mark();
+    let saved = s.run("pg.saveEdits", &json!({"layer": "T"}));
+    let ended = live.db.batch_execute(&format!("SELECT pg_terminate_backend(pid) FROM {pids}; DROP ROLE {role};"));
+    assert_eq!(saved.unwrap()["saved"], json!(true));
+    ended.unwrap();
+    let notices = s.notices_since(mark);
+    let said: Vec<_> = notices.iter().filter(|n| n.loss().is_some_and(|c| c.spec().id == "changed.database")).collect();
+    assert!(said.len() == 1 && said[0].text.contains("1 feature(s) couldn't be checked"), "{notices:?}");
+
+    // The layer holds `oak` and the table `OAK`: another field's edit doesn't write over it.
+    s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "n", "value": 5})).unwrap();
+    let refused = s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap_err().to_string();
+    assert!(refused.contains("row 1 was changed"), "{refused}");
+    let row = live.db.query_one(format!("SELECT name, n FROM {table} WHERE id = 1").as_str(), &[]).unwrap();
+    assert_eq!((row.get::<_, String>(0).as_str(), row.get::<_, i32>(1)), ("OAK", 1));
+}
+
 /// A layer `name` of `rows` squares, each with a text value for `field`, added to `s`.
 #[cfg(not(target_arch = "wasm32"))]
 fn squares(s: &mut Session, name: &str, field: &str, rows: &[&str]) {

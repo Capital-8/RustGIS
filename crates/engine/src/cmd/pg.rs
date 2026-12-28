@@ -242,30 +242,28 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             format!("{name}: saved to {table}: {} new, {} changed, {} deleted", saved.inserted.len(), saved.updated, saved.deleted),
             false,
         );
+        // One notice for what the database did to the rows saved: only one of the last two is above 0.
+        let mut database = Vec::new();
         if changed > 0 {
-            s.say(rustgis_data::loss::Note::loss(
-                rustgis_data::loss::LossCode::ChangedDatabase,
-                format!("{name}: {table} stored different values for {changed} feature(s). The layer now shows the saved values"),
-            ));
+            database.push(format!("{table} stored different values for {changed} feature(s). The layer now shows the saved values"));
         }
         if saved.changed_unread > 0 {
-            s.say(rustgis_data::loss::Note::loss(
-                rustgis_data::loss::LossCode::ChangedDatabase,
-                format!(
-                    "{name}: {table} changed or deleted {} saved feature(s) as the save was committed, and they couldn't be read back. \
-                     Discard Edits loads the rows as they are now",
-                    saved.changed_unread
-                ),
+            database.push(format!(
+                "{table} changed or deleted {} saved feature(s) as the save was committed, and they couldn't be read back. {LOAD_AGAIN}",
+                saved.changed_unread
             ));
         }
-        if saved.unchecked {
-            s.notify(
-                format!(
-                    "{name}: the edits were saved to {table}, but the rows couldn't be checked for changes the database made as the save \
-                     was committed. Discard Edits loads the rows as they are now"
-                ),
-                true,
-            );
+        if saved.unchecked > 0 {
+            database.push(format!(
+                "the edits were saved to {table}, but {} feature(s) couldn't be checked for changes it made as the save was committed. {LOAD_AGAIN}",
+                saved.unchecked
+            ));
+        }
+        if !database.is_empty() {
+            s.say(rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::ChangedDatabase,
+                format!("{name}: {}", database.join("; ")),
+            ));
         }
         if let Some(note) = drops.note(&super::saved_target(&name, &table)) {
             s.say(note);
@@ -313,6 +311,10 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }))
     }
 }
+
+/// What to do about rows saved but not read back since.
+#[cfg(not(target_arch = "wasm32"))]
+const LOAD_AGAIN: &str = "Editing them again gives a conflict until Discard Edits loads the rows as they are now";
 
 /// The system of a layer of `src`'s table: that of its SRID, unless it is longitude/latitude.
 #[cfg(not(target_arch = "wasm32"))]
