@@ -8606,6 +8606,7 @@ fn land_live(
             if let Some(v) = p.get("stream") {
                 q["stream"] = v.clone();
             }
+            let rows_server = src.postgis_rows_server();
             let r = match add_source_with(s, &q, origin, Some(src), None) {
                 Ok(r) => r,
                 Err(e) => {
@@ -8620,9 +8621,10 @@ fn land_live(
             let new_ids: Vec<u32> =
                 r["layers"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|i| u32::try_from(i).ok()).collect();
             if let LiveDb::Postgis(conn) = live {
-                // Re-read server identity after rows have been materialized so a reconnect during
-                // the read never leaves an earlier server's identity on the installed layer.
-                let server_id = rustgis_data::source::postgis::server_identity(conn);
+                // The server the rows were read from, not the one the connection is on now: another
+                // of its clients may have reached another server during the read.
+                let server_id =
+                    rows_server.and_then(|rows| rows.read_from()).unwrap_or_else(|| rustgis_data::source::postgis::server_identity(conn));
                 for id in &new_ids {
                     if let Some(layer) = s.map_mut().layer_mut(*id) {
                         layer.postgis_server_id = server_id.clone();

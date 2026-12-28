@@ -458,7 +458,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
             pg.versions = baseline;
             pg.writable = editable.writable;
         }
-        l.postgis_server_id = postgis::server_identity(&conn);
+        l.postgis_server_id = editable.server_id;
         let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
         emit_source_notes(s, &name, &src, editable.other_srid);
@@ -707,7 +707,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
                     limit,
                     versions,
                 });
-                l.postgis_server_id = postgis::server_identity(&conn);
+                l.postgis_server_id = editable.server_id;
             }
             ids.push(id);
             loaded += n;
