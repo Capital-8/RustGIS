@@ -970,13 +970,11 @@ fn check_replace_readers_with_resolved(
                 || (strict_unverified && (target_server_id.is_none() || sid.is_none()) && matches_table(&origin.table, schema, table))
         })
     };
-    if let Some(origin) = layer_origin {
-        if reads(origin, &layer_servers(layer), layer_has_live_source) {
-            return Err(format!(
-                "{}: the layer reads {schema}.{table}, so it can't be exported over it: export to another table name",
-                layer.name
-            ));
-        }
+    if layer_origin.is_some_and(|origin| reads(origin, &layer_servers(layer), layer_has_live_source)) {
+        return Err(format!(
+            "{}: the layer reads {schema}.{table}, so it can't be exported over it: export to another table name",
+            layer.name
+        ));
     }
     for entry in live_layers {
         if entry.instance_id == layer.instance_id() {

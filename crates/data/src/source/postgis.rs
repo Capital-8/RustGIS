@@ -115,6 +115,15 @@ pub fn server_identity(conn: &Conn) -> Option<String> {
     conn.server_identity()
 }
 
+/// Whether a server that answered the identity's query with this error will again: it doesn't let
+/// the user ask, or has no such function. A query cancelled or timed out is asked again next time.
+fn never_says_identity(code: Option<&postgres::error::SqlState>) -> bool {
+    use postgres::error::SqlState;
+    [&SqlState::INSUFFICIENT_PRIVILEGE, &SqlState::UNDEFINED_FUNCTION, &SqlState::FEATURE_NOT_SUPPORTED]
+        .into_iter()
+        .any(|c| code == Some(c))
+}
+
 /// Queries the cluster system identifier and current database name on an active client or
 /// transaction. Returns `None` if `pg_control_system()` is unavailable or restricted.
 /// Queries PostgreSQL's cluster `system_identifier` and `current_database()` on `c`.
@@ -342,7 +351,7 @@ impl PgClient {
             self.server_id = match server_identity_on(&mut self.client) {
                 Ok(id) => Some(id),
                 // Refused by the server, as it will be again.
-                Err(e) if e.as_db_error().is_some() => Some(None),
+                Err(e) if never_says_identity(e.code()) => Some(None),
                 Err(_) => None,
             };
         }
@@ -6044,6 +6053,13 @@ mod tests {
             assert_eq!(called.load(Ordering::SeqCst), 1);
             assert_eq!(conn.clients.out(), 0);
         });
+    }
+
+    #[test]
+    fn only_a_lasting_refusal_of_the_identity_is_kept() {
+        use postgres::error::SqlState;
+        assert!(never_says_identity(Some(&SqlState::INSUFFICIENT_PRIVILEGE)) && never_says_identity(Some(&SqlState::UNDEFINED_FUNCTION)));
+        assert!(!never_says_identity(Some(&SqlState::QUERY_CANCELED)) && !never_says_identity(None));
     }
 
     /// Another client taking the connection to another server while a walk hands on rows, or after a
