@@ -1176,11 +1176,10 @@ impl Record {
     /// None when the map's item is gone. When a newer map publish has already landed (`stale`),
     /// sent dataset keys are still preserved without overwriting newer map metadata or `shown`.
     /// What a newer publish sent, of a map or of the layer alone, keeps its record too, whether or
-    /// not that one wrote the map. Its
-    /// publisher stays as well, unless this one `wrote` the map from another project: the map's
-    /// publisher is who an update is confirmed against.
+    /// not that one wrote the map. Its publisher stays as well, unless this one `wrote` the map from
+    /// another project: the map's publisher is who an update is confirmed against.
     fn mark<'a>(&self, s: &'a mut Session, stale: bool, wrote: bool) -> Option<&'a mut SharedItem> {
-        // Apart from its datasets, as it may have sent none at all.
+        // The map's own record, kept apart from its datasets, since a publish may send none at all.
         let newest = s.geolens_map_sent.entry(self.key.clone()).or_insert(self.seq);
         let publisher_stale = stale || *newest > self.seq;
         *newest = self.seq.max(*newest);
@@ -1966,12 +1965,12 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 s.geolens_map_published.retain(|k, _| kept(k));
                 // By the items, not the maps written: a map only stopped publishes reached has none.
                 s.geolens_map_sent.retain(|k, _| kept(k));
-                let kept = |key: &str| {
-                    let items = s.project.shared.iter().chain(&s.project.removed_shared);
-                    let mut remotes = items.filter_map(|i| i.remote.as_ref());
-                    remotes.any(|r| r.dataset_key == key || r.datasets.iter().any(|d| d.key == key))
-                };
-                s.geolens_datasets_published.retain(|k, _| kept(k));
+                let items = s.project.shared.iter().chain(&s.project.removed_shared);
+                let used: std::collections::HashSet<&str> = items
+                    .filter_map(|i| i.remote.as_ref())
+                    .flat_map(|r| std::iter::once(r.dataset_key.as_str()).chain(r.datasets.iter().map(|d| d.key.as_str())))
+                    .collect();
+                s.geolens_datasets_published.retain(|k, _| used.contains(k.as_str()));
             }
             match record.mark(s, stale, true) {
                 Some(i) if !stale => {
