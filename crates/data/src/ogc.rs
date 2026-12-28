@@ -5538,7 +5538,7 @@ impl Pages {
             };
             return self.advance();
         }
-        if let Phase::WfsOffsets { matched, offset, size, order, .. } = &mut self.phase {
+        if let Phase::WfsOffsets { offset, size, order, .. } = &mut self.phase {
             if let WfsOrder::Describe { refusal } = order {
                 let bytes = match answer {
                     Ok(bytes) => bytes,
