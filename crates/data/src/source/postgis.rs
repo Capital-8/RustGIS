@@ -3323,7 +3323,14 @@ impl PostgisSource {
                         return Ok(Err("The changes read back need too much memory. Nothing was saved. Save fewer edits at a time".into()));
                     };
                     remaining = left;
-                    finals.insert(id, read);
+                    // An inherited table can hold the key too: the update wrote its row as well, which
+                    // was neither loaded nor checked for conflicts.
+                    if finals.insert(id, read).is_some() {
+                        return Ok(Err(format!(
+                            "{}: more than one row has the key {id} after writing (in a table that inherits from it, say). Nothing was saved",
+                            self.table.label()
+                        )));
+                    }
                 }
                 if let Some(id) = keys.iter().find(|id| !finals.contains_key(id)) {
                     return Ok(Err(format!("{}: can't read row {id} back after writing. Nothing was saved", self.table.label())));
@@ -3350,6 +3357,7 @@ impl PostgisSource {
                     Some(late) => {
                         use postgres::fallible_iterator::FallibleIterator;
                         let mut missing: std::collections::HashSet<i64> = late.iter().copied().collect();
+                        let mut twice = Vec::new();
                         if let Ok(mut rows) = c.query_raw(read_sql.as_str(), [&late]) {
                             // An error ends the read: the rows not yet read stay missing.
                             while let Ok(Some(r)) = rows.next() {
@@ -3362,9 +3370,13 @@ impl PostgisSource {
                                 let Some(left) = remaining.saturating_add(was.bytes()).checked_sub(read.bytes()) else { continue };
                                 remaining = left;
                                 *was = read;
-                                missing.remove(&id);
+                                if !missing.remove(&id) {
+                                    twice.push(id);
+                                }
                             }
                         }
+                        // Which of two rows with one key is the layer's can't be said.
+                        missing.extend(twice);
                         saved.changed_unread = missing.len();
                         for id in missing {
                             if let Some(was) = finals.get_mut(&id) {

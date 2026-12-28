@@ -1116,6 +1116,35 @@ fn postgis_readback_deferred_trigger_live() {
     assert_eq!(name, "at commit");
 }
 
+/// A key that a table inheriting from the layer's holds too, once written, rolls the save back: which
+/// of the two rows is the layer's can't be said.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_readback_twice_the_key_live() {
+    // (The child first, to be dropped first.)
+    let Some(mut live) = ExportDb::open(&["key_child", "key_parent"]) else { return };
+    let (child, table) = (format!("public.{}", live.tables[0]), format!("public.{}", live.tables[1]));
+    live.db
+        .batch_execute(&format!(
+            "CREATE TABLE {table} (id int PRIMARY KEY, name text, geom geometry(Point, 4326)); \
+             INSERT INTO {table} VALUES (1, 'seed', ST_SetSRID(ST_MakePoint(1, 1), 4326)); \
+             CREATE TABLE {child} () INHERITS ({table}); \
+             CREATE FUNCTION pg_temp.copied() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+               INSERT INTO {child} VALUES (NEW.id, 'child', NEW.geom); RETURN NULL; END $$; \
+             CREATE TRIGGER copied AFTER UPDATE ON {table} FOR EACH ROW EXECUTE FUNCTION pg_temp.copied();"
+        ))
+        .unwrap();
+    let mut s = live.session();
+    s.run("pg.addLayer", &json!({"table": table, "name": "T"})).unwrap();
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "oak"})).unwrap();
+    let refused = s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap_err().to_string();
+    assert!(refused.contains("more than one row has the key 1") && refused.contains("Nothing was saved"), "{refused}");
+    let rows: Vec<String> = live.db.query(format!("SELECT name FROM {table}").as_str(), &[]).unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(rows, ["seed"]);
+}
+
 /// When the rows can't be checked after the commit, the save stands and says so, and none of them
 /// is written over later: what the trigger stored isn't known.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1128,7 +1157,7 @@ fn postgis_readback_unchecked_after_commit_live() {
     // At commit the trigger leaves the connection as a role that can't read the table.
     live.db
         .batch_execute(&format!(
-            "DROP ROLE IF EXISTS {role}; CREATE ROLE {role} NOLOGIN; CREATE TABLE {pids} (pid int); \
+            "DROP ROLE IF EXISTS {role}; CREATE ROLE {role} NOLOGIN; GRANT {role} TO CURRENT_USER; CREATE TABLE {pids} (pid int); \
              CREATE TABLE {table} (id int PRIMARY KEY, name text, n int, geom geometry(Point, 4326)); \
              INSERT INTO {table} SELECT i, 'seed', i, ST_SetSRID(ST_MakePoint(i, i), 4326) FROM generate_series(1, 2) i; \
              CREATE FUNCTION pg_temp.at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
@@ -1139,6 +1168,16 @@ fn postgis_readback_unchecked_after_commit_live() {
                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.at_commit();"
         ))
         .unwrap();
+    // A connection of its own: sessions of one address share theirs, and this one's changes role and
+    // is ended.
+    let more = if !live.url.contains("://") {
+        ' '
+    } else if live.url.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    live.url.push_str(&format!("{more}application_name={role}"));
     let mut s = live.session();
     s.run("pg.addLayer", &json!({"table": table, "name": "T"})).unwrap();
     s.run("edit.enable", &json!({"on": true})).unwrap();
