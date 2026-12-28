@@ -117,6 +117,14 @@ fn publish_work(_: &Session, _: &Value) -> Result<Work, String> {
     Err(DESKTOP.into())
 }
 
+/// The newest publish of a dataset that landed: its place among those begun, and the project it was
+/// from.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DatasetPublished {
+    seq: u64,
+    project: String,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use std::path::{Path, PathBuf};
@@ -1077,6 +1085,24 @@ mod desktop {
         s.project.shared.get_mut(at)
     }
 
+    /// Monotonic sequence assigned when a publish starts, of a layer or a map, so an earlier
+    /// overlapping one landing out of order cannot overwrite what a newer one wrote.
+    static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    pub(super) fn next_publish() -> u64 {
+        NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records that publish `seq`, from `project`, of the dataset `key` landed, unless a newer one
+    /// already has: then the project that one was from.
+    pub(super) fn dataset_landed(s: &mut Session, key: &str, seq: u64, project: &str) -> Option<String> {
+        if let Some(newer) = s.geolens_datasets_published.get(key).filter(|d| d.seq > seq) {
+            return Some(newer.project.clone());
+        }
+        s.geolens_datasets_published.insert(key.to_string(), super::DatasetPublished { seq, project: project.to_string() });
+        None
+    }
+
     /// Undo can restore several items for one dataset. All of them need its last publisher,
     /// even when another item sent it or the map sent it without a layer item.
     pub(super) fn mark_dataset_sent(
@@ -1554,6 +1580,7 @@ mod desktop {
                 return Err(UNSAVED.into());
             }
             let caps = capabilities(&plan.bound)?;
+            let seq = next_publish();
             let server = plan.api.clone();
             let dir = Scratch::new()?;
             let exported = export(&plan.layer, plan.project_crs, caps.vector_ext()?, &dir)?;
@@ -1660,7 +1687,9 @@ mod desktop {
                 let (server, key, project, connection) =
                     (server.clone(), remote.dataset_key.clone(), project.clone(), plan.connection.clone());
                 let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
-                    mark_dataset_sent(s, &server, &key, &project, &connection, |_| {});
+                    if dataset_landed(s, &key, seq, &project).is_none() {
+                        mark_dataset_sent(s, &server, &key, &project, &connection, |_| {});
+                    }
                     Err(super::unconfirmed(why))
                 });
                 wrote(Value::Null, Notes::new(), Some(then))
@@ -1761,21 +1790,24 @@ mod desktop {
                 }
                 let replaced = s.opened != opened;
                 // A failed job can still be retried on the server with this key.
-                mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
-                    if let Some(r) = i.remote.as_mut() {
-                        r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
-                    }
-                    if created {
-                        i.path = link.clone().unwrap_or_default();
-                    } else if failed.is_none()
-                        && let Some(link) = &link
-                    {
-                        i.path.clone_from(link);
-                    }
-                });
+                let newest = dataset_landed(s, &key, seq, &project).is_none();
+                if newest {
+                    mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
+                        if let Some(r) = i.remote.as_mut() {
+                            r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
+                        }
+                        if created {
+                            i.path = link.clone().unwrap_or_default();
+                        } else if failed.is_none()
+                            && let Some(link) = &link
+                        {
+                            i.path.clone_from(link);
+                        }
+                    });
+                }
                 match sent_item(s, id, KIND, &server, &key) {
                     Some(i) => {
-                        if failed.is_none() {
+                        if failed.is_none() && newest {
                             (i.updated, i.bytes, i.this_session) = (crate::cmd::sharing::now(), bytes, true);
                         }
                     }

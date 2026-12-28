@@ -4171,6 +4171,70 @@ fn an_older_map_publish_landing_after_a_newer_stopped_one_keeps_what_the_newer_s
     }
 }
 
+/// A layer published alone and with its map share one dataset: of two that overlap, the one begun
+/// last keeps its publisher on the layer's item and in the map's record, whichever lands last.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_older_publish_of_a_dataset_keeps_the_newer_publisher_alone_or_with_a_map() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // Whether the older publish is the map's, whether the map was published before, and whether the
+    // layer's reply is lost.
+    let cases = [(false, true, false), (false, true, true), (true, true, false), (true, true, true), (true, false, false)];
+    for (map_first, before, lost) in cases {
+        let server = GeoLens::new();
+        let d = dir("map-layer-overlap");
+        let (mut s, c) = session(&server, &d);
+        let layer = json!({"connection": c, "layer": "pontos", "update": true});
+        let map = json!({"connection": c, "target": "webMap", "update": true});
+        let key = s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap()["datasetKey"].clone();
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+        s.run("share.publishGeoLens", &layer).unwrap();
+        analyze_map(&mut s, &c);
+        if before {
+            s.run("share.publishGeoLens", &map).unwrap();
+            s.run("project.save", &json!({})).unwrap();
+        }
+        let case = format!("map first: {map_first}, before: {before}, lost: {lost}");
+        let lose = |on: bool| server.behaviour.lock().unwrap().fail = on.then_some(("datasets", 504));
+
+        let (older, newer) = if map_first { (&map, &layer) } else { (&layer, &map) };
+        let run = export_start(&mut s, "share.publishGeoLens", older).unwrap();
+        let started = run.started();
+        lose(lost && !map_first);
+        let done = run.run(&Control::new());
+        lose(false);
+
+        // The newer one is from a copy of the project.
+        s.run("project.save", &json!({"path": d.0.join("copy.rgis")})).unwrap();
+        lose(lost && map_first);
+        let sent = s.run("share.publishGeoLens", newer);
+        lose(false);
+        assert_eq!(sent.is_err(), lost && map_first, "{case}: {sent:?}");
+
+        let publishers = |s: &Session| {
+            let own = geolens_items(s).into_iter().find(|i| i.kind == "geolens").unwrap().remote.unwrap();
+            assert_eq!(key, own.dataset_key);
+            let map = map_remote(s);
+            let listed = map.datasets.iter().find(|d| d.key == own.dataset_key).unwrap();
+            let of = if listed.project.is_empty() { map.project.clone() } else { listed.project.clone() };
+            (own.project, listed.sent.then_some(of))
+        };
+        let landed = export_land(&mut s, started, done);
+        assert_eq!(landed.is_err(), lost && !map_first, "{case}: {landed:?}");
+        let (own, listed) = publishers(&s);
+        assert!(own.ends_with("copy.rgis"), "{case}: {own}");
+        assert!(listed.as_ref().is_some_and(|p| p.ends_with("copy.rgis")), "{case}: {listed:?}");
+
+        // One begun after both is the newest again.
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+        s.run("share.publishGeoLens", older).unwrap();
+        let (own, listed) = publishers(&s);
+        assert!(own.ends_with("m.rgis") && listed.is_some_and(|p| p.ends_with("m.rgis")), "{case}: {own}");
+    }
+}
+
 /// As above, for a map that shows only layers read from the server, so no dataset is sent.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
