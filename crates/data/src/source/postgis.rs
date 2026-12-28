@@ -3204,138 +3204,186 @@ impl PostgisSource {
                     usize::try_from(t.execute(format!("DELETE FROM {from} WHERE {k} = ANY($1::int8[])").as_str(), &[&gone])?).unwrap_or(0);
             }
             // Read the final rows with their versions, after all write statements and their
-            // immediate triggers (BEFORE and non-deferred AFTER triggers). Deferred constraint
-            // triggers run at commit without forcing unrelated deferred constraints immediate.
+            // immediate triggers (BEFORE and non-deferred AFTER triggers), so that one that can't be
+            // read rolls the save back. Deferred constraint triggers run at commit, without forcing
+            // unrelated deferred constraints immediate; the rows they write are read again after it.
             // Stream the rows and keep only differences until commit.
-            if !written.is_empty() {
-                use postgres::fallible_iterator::FallibleIterator;
-                let keys: Vec<i64> = written.keys().copied().collect();
-                let g = self.table.geom();
-                let sql = format!(
-                    "SELECT {}, xmin::text::int8 FROM {from} WHERE {k} = ANY($1::int8[]) AND ({g} IS NULL OR ({}))",
-                    cols.join(", "),
-                    self.filter(false)
-                );
-                let mut rows = t.query_raw(sql.as_str(), [&keys])?;
-                let mapped: Vec<_> = self.info.fields.iter().map(|col| fields.iter().position(|f| f.name == col.name)).collect();
+            let keys: Vec<i64> = written.keys().copied().collect();
+            let mapped: Vec<_> = self.info.fields.iter().map(|col| fields.iter().position(|f| f.name == col.name)).collect();
+            let g = self.table.geom();
+            let read_sql = format!(
+                "SELECT {}, xmin::text::int8, {ROW_PLACE} FROM {from} WHERE {k} = ANY($1::int8[]) AND ({g} IS NULL OR ({}))",
+                cols.join(", "),
+                self.filter(false)
+            );
+            let read_row = |r: &postgres::Row, id: i64, w: &Written<'_>| -> std::result::Result<ReadBack, String> {
+                let version = r.try_get(cols.len()).map_err(|e| e.to_string())?;
+                let place = r.try_get(cols.len() + 1).map_err(|e| e.to_string())?;
                 let mut unread = Vec::new();
-                let mut parts = 0;
-                let mut remaining = super::read_budget::bytes();
+                let after_wkb = wkb_fingerprint(row_wkb(r));
+                // Skip decoding WKB on attribute-only updates when the geometry fingerprint is unchanged.
+                let unchanged_geom = !w.wrote_geom && w.prior_wkb == Some(after_wkb);
+                let (mut row, lost) = if unchanged_geom {
+                    (Feature::new(id.cast_unsigned(), None, self.row_attrs(r, &mut unread)), Lost::default())
+                } else {
+                    match self.readback_feature(r, &mut unread) {
+                        Ok(Some(decoded)) => decoded,
+                        Ok(None) => return Err(format!("{}: can't read row {id} back. Nothing was saved", self.table.label())),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                };
+                // Keep date-time normalization readback only when the final stored value matches
+                // the expected UTC instant or wall-clock time (already covered by time-zone
+                // notices), so trigger or column changes still report `changed.database`.
+                let mut moments = Vec::new();
+                for &(field, expected) in &w.normalized_dates {
+                    if mapped.iter().position(|i| *i == Some(field)).and_then(|i| row.attrs.get(i)) == Some(&Value::DateTime(expected)) {
+                        moments.push((field, expected));
+                    }
+                }
+                let (mut kept, mut left_out) = (false, false);
+                // Compare in the table's coordinate/height system before converting back to
+                // `held`, avoiding false `changed.database` notices from projection round trips
+                // or unchanged stored Z/M on attribute-only updates.
+                let moved = if unchanged_geom {
+                    kept = w.sent.geometry.is_some() && w.sent.as_row().zm().is_none() && w.prior_zm != (false, false);
+                    left_out = w.left_out.is_some();
+                    false
+                } else if !w.wrote_geom {
+                    if w.prior_wkb.is_some() { true } else { row.geometry.is_some() }
+                } else {
+                    let storable_zm = storable(w.sent.as_row().zm(), w.storable_dims)?;
+                    let same = if own {
+                        w.sent
+                            .geometry
+                            .as_ref()
+                            .and_then(|g| place_for_table(heights.as_ref(), to_table.as_ref(), g, storable_zm.as_deref()))
+                            .is_some_and(|(exp_g, exp_zm)| {
+                                row.geometry.as_ref() == Some(exp_g.as_ref()) && row.zm() == exp_zm.as_deref()
+                            })
+                    } else {
+                        matches!((&row.geometry, &w.sent.geometry), (Some(a), Some(b)) if crate::row_access::same_places(a, b))
+                            && row.zm() == storable_zm.as_deref()
+                    };
+                    left_out = same && w.left_out.is_some();
+                    !same
+                };
+                if moved {
+                    // Convert changed geometries into the layer's coordinate and height
+                    // systems; a failed conversion rolls the save back.
+                    let at_heights = row.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, row.as_row().zm()));
+                    if let Some(both) = at_heights {
+                        let Ok((g, zm)) = both else {
+                            return Err(format!(
+                                "row {id}: can't convert the saved geometry to {} with its heights. Nothing was saved",
+                                held.label()
+                            ));
+                        };
+                        (row.geometry, row.zm) = (Some(g), Some(Box::new(zm)));
+                    } else if let Some(to) = &to_held
+                        && let Some(g) = row.geometry.as_ref()
+                    {
+                        let Some(converted) = to.whole_geometry(g) else {
+                            return Err(format!("row {id}: can't convert the saved geometry to {}. Nothing was saved", held.label()));
+                        };
+                        row.geometry = Some(converted);
+                    }
+                }
+                // A new feature already takes its saved key, including a sequence default.
+                let assigned = matches!(w.row, super::edits::SavedRow::Inserted(_)).then_some(key_field).flatten();
+                Ok(ReadBack {
+                    version,
+                    place,
+                    change: stored_change(row, w.sent, &mapped, assigned, moved),
+                    moments,
+                    unread,
+                    lost: if w.wrote_geom || moved { lost } else { Lost::default() },
+                    kept,
+                    left_out,
+                })
+            };
+            let mut finals: std::collections::HashMap<i64, ReadBack> = std::collections::HashMap::with_capacity(keys.len());
+            let mut remaining = super::read_budget::bytes();
+            if !keys.is_empty() {
+                use postgres::fallible_iterator::FallibleIterator;
+                let mut rows = t.query_raw(read_sql.as_str(), [&keys])?;
                 while let Some(r) = rows.next()? {
                     if let Err(e) = crate::progress::check() {
                         return Ok(Err(e.to_string()));
                     }
                     let id: i64 = r.try_get(0)?;
-                    let version = r.try_get(cols.len())?;
-                    let Some(w) = written.remove(&id) else {
+                    let Some(w) = written.get(&id) else {
                         return Ok(Err(format!("{}: unexpected row {id} after writing. Nothing was saved", self.table.label())));
                     };
-                    let after_wkb = wkb_fingerprint(row_wkb(&r));
-                    // Skip decoding WKB on attribute-only updates when the geometry fingerprint is unchanged.
-                    let unchanged_geom = !w.wrote_geom && w.prior_wkb == Some(after_wkb);
-                    let (mut row, lost) = if unchanged_geom {
-                        (Feature::new(id.cast_unsigned(), None, self.row_attrs(&r, &mut unread)), Lost::default())
-                    } else {
-                        match self.readback_feature(&r, &mut unread) {
-                            Ok(Some(decoded)) => decoded,
-                            Ok(None) => return Ok(Err(format!("{}: can't read row {id} back. Nothing was saved", self.table.label()))),
-                            Err(e) => return Ok(Err(e.to_string())),
-                        }
+                    let read = match read_row(&r, id, w) {
+                        Ok(read) => read,
+                        Err(e) => return Ok(Err(e)),
                     };
-                    // Keep date-time normalization readback only when the final stored value matches
-                    // the expected UTC instant or wall-clock time (already covered by time-zone
-                    // notices), so trigger or column changes still report `changed.database`.
-                    for (field, expected) in w.normalized_dates {
-                        if mapped.iter().position(|i| *i == Some(field)).and_then(|i| row.attrs.get(i)) == Some(&Value::DateTime(expected)) {
-                            saved.moments.push((w.row, field, expected));
-                        }
-                    }
-                    // Compare in the table's coordinate/height system before converting back to
-                    // `held`, avoiding false `changed.database` notices from projection round trips
-                    // or unchanged stored Z/M on attribute-only updates.
-                    let moved = if unchanged_geom {
-                        if w.sent.geometry.is_some() && w.sent.as_row().zm().is_none() && w.prior_zm != (false, false) {
-                            saved.zm_kept += 1;
-                        }
-                        zm_left_out += usize::from(w.left_out.is_some());
-                        false
-                    } else if !w.wrote_geom {
-                        if w.prior_wkb.is_some() {
-                            true
-                        } else {
-                            row.geometry.is_some()
-                        }
-                    } else {
-                        let storable_zm = match storable(w.sent.as_row().zm(), w.storable_dims) {
-                            Ok(zm) => zm,
-                            Err(e) => return Ok(Err(e)),
-                        };
-                        let same = if own {
-                            w.sent
-                                .geometry
-                                .as_ref()
-                                .and_then(|g| place_for_table(heights.as_ref(), to_table.as_ref(), g, storable_zm.as_deref()))
-                                .is_some_and(|(exp_g, exp_zm)| {
-                                    row.geometry.as_ref() == Some(exp_g.as_ref()) && row.zm() == exp_zm.as_deref()
-                                })
-                        } else {
-                            matches!((&row.geometry, &w.sent.geometry), (Some(a), Some(b)) if crate::row_access::same_places(a, b))
-                                && row.zm() == storable_zm.as_deref()
-                        };
-                        if same {
-                            zm_left_out += usize::from(w.left_out.is_some());
-                        }
-                        !same
+                    let Some(left) = remaining.checked_sub(read.bytes()) else {
+                        return Ok(Err("The changes read back need too much memory. Nothing was saved. Save fewer edits at a time".into()));
                     };
-                    if moved {
-                        // Convert changed geometries into the layer's coordinate and height
-                        // systems; a failed conversion rolls the save back.
-                        let at_heights = row.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, row.as_row().zm()));
-                        if let Some(both) = at_heights {
-                            let Ok((g, zm)) = both else {
-                                return Ok(Err(format!(
-                                    "row {id}: can't convert the saved geometry to {} with its heights. Nothing was saved",
-                                    held.label()
-                                )));
-                            };
-                            (row.geometry, row.zm) = (Some(g), Some(Box::new(zm)));
-                        } else if let Some(to) = &to_held
-                            && let Some(g) = row.geometry.as_ref()
-                        {
-                            let Some(converted) = to.whole_geometry(g) else {
-                                return Ok(Err(format!(
-                                    "row {id}: can't convert the saved geometry to {}. Nothing was saved",
-                                    held.label()
-                                )));
-                            };
-                            row.geometry = Some(converted);
-                        }
-                    }
-                    if w.wrote_geom || moved {
-                        parts += usize::from(lost.part);
-                        saved.read_notes.count_infinite_zm(lost.infinite.into());
-                    }
-                    saved.versions.push((row.id, version));
-                    // A new feature already takes its saved key, including a sequence default.
-                    let assigned = matches!(w.row, super::edits::SavedRow::Inserted(_)).then_some(key_field).flatten();
-                    if let Some(change) = stored_change(row, w.sent, &mapped, assigned, moved) {
-                        let Some(left) = remaining.checked_sub(change.bytes() as u64) else {
-                            return Ok(Err(
-                                "The changes read back need too much memory. Nothing was saved. Save fewer edits at a time".into()
-                            ));
-                        };
-                        remaining = left;
-                        saved.read_back.insert(w.row, change);
-                    }
+                    remaining = left;
+                    finals.insert(id, read);
                 }
-                if let Some(id) = written.keys().next() {
+                if let Some(id) = keys.iter().find(|id| !finals.contains_key(id)) {
                     return Ok(Err(format!("{}: can't read row {id} back after writing. Nothing was saved", self.table.label())));
                 }
-                saved.read_notes.extend(super::unread_dates_note(&self.info.fields, &unread));
-                saved.read_notes.extend(super::part_kept_note(parts));
             }
-            saved.zm_left_out = zm_left_out;
             t.commit()?;
+
+            // Committed: from here on nothing fails the save. A deferred constraint trigger that
+            // wrote one of the rows as the transaction committed left it at another place, with the
+            // same version when the trigger has no exception block. Only such rows are read again,
+            // with any another connection changed since: the layer then holds each as it is now, at
+            // its version. A row that can't be read keeps what was sent, at a version no row has,
+            // so a later save finds a conflict instead of writing over what the database holds.
+            if !keys.is_empty() {
+                match rows_moved(c, &format!("SELECT {k}::int8, xmin::text::int8, {ROW_PLACE} FROM {from} WHERE {k} = ANY($1::int8[])"), &keys, &finals) {
+                    Err(_) => saved.unchecked = true,
+                    Ok(late) if late.is_empty() => {}
+                    Ok(late) => {
+                        use postgres::fallible_iterator::FallibleIterator;
+                        let mut missing: std::collections::HashSet<i64> = late.iter().copied().collect();
+                        if let Ok(mut rows) = c.query_raw(read_sql.as_str(), [&late]) {
+                            // An error ends the read: the rows not yet read stay missing.
+                            while let Ok(Some(r)) = rows.next() {
+                                let Ok(id) = r.try_get::<_, i64>(0) else { continue };
+                                let (Some(w), Some(was)) = (written.get(&id), finals.get_mut(&id)) else { continue };
+                                let Ok(read) = read_row(&r, id, w) else { continue };
+                                let Some(left) = remaining.saturating_add(was.bytes()).checked_sub(read.bytes()) else { continue };
+                                remaining = left;
+                                *was = read;
+                                missing.remove(&id);
+                            }
+                        }
+                        saved.changed_unread = missing.len();
+                        for id in missing {
+                            if let Some(was) = finals.get_mut(&id) {
+                                was.version = NO_VERSION;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut unread = Vec::new();
+            let mut parts = 0;
+            for (id, read) in finals {
+                let Some(w) = written.get(&id) else { continue };
+                saved.versions.push((id.cast_unsigned(), read.version));
+                saved.moments.extend(read.moments.into_iter().map(|(field, moment)| (w.row, field, moment)));
+                saved.zm_kept += usize::from(read.kept);
+                zm_left_out += usize::from(read.left_out);
+                parts += usize::from(read.lost.part);
+                saved.read_notes.count_infinite_zm(read.lost.infinite.into());
+                super::add_unread_dates(&mut unread, &read.unread);
+                if let Some(change) = read.change {
+                    saved.read_back.insert(w.row, change);
+                }
+            }
+            saved.read_notes.extend(super::unread_dates_note(&self.info.fields, &unread));
+            saved.read_notes.extend(super::part_kept_note(parts));
+            saved.zm_left_out = zm_left_out;
             Ok(Ok(Ok(saved)))
         })?;
         // Refused: rolled back, nothing saved.
@@ -3433,6 +3481,55 @@ impl StoredChange {
             _ => n,
         })
     }
+}
+
+/// Where a row's current version is stored: another place once anything writes the row, also a
+/// trigger in the transaction that wrote it before, which leaves `xmin` as it was.
+const ROW_PLACE: &str = "tableoid::text || ctid::text";
+
+/// A version no row has (`xmin` is never negative): the next save of the row is a conflict.
+const NO_VERSION: i64 = -1;
+
+/// A saved row, read back.
+struct ReadBack {
+    version: i64,
+    /// [`ROW_PLACE`].
+    place: String,
+    change: Option<StoredChange>,
+    /// The date-times stored as the moments expected, by field.
+    moments: Vec<(usize, crate::date::DateTime)>,
+    unread: Vec<usize>,
+    lost: Lost,
+    /// Whether the table keeps heights or measures the layer's shape lacks ([`Saved::zm_kept`]).
+    kept: bool,
+    /// Whether some of the layer's weren't stored ([`Saved::zm_left_out`]).
+    left_out: bool,
+}
+
+impl ReadBack {
+    fn bytes(&self) -> u64 {
+        self.change.as_ref().map_or(0, |c| c.bytes() as u64)
+    }
+}
+
+/// The keys of the rows of `finals` that `sql` (key, version, place) no longer finds as they were
+/// read: written since, or gone.
+fn rows_moved(
+    c: &mut postgres::Client,
+    sql: &str,
+    keys: &[i64],
+    finals: &std::collections::HashMap<i64, ReadBack>,
+) -> std::result::Result<Vec<i64>, postgres::Error> {
+    use postgres::fallible_iterator::FallibleIterator;
+    let mut moved: std::collections::HashSet<i64> = keys.iter().copied().collect();
+    let mut rows = c.query_raw(sql, [&keys])?;
+    while let Some(r) = rows.next()? {
+        let (id, version, place): (i64, i64, &str) = (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);
+        if finals.get(&id).is_some_and(|was| was.version == version && was.place == place) {
+            moved.remove(&id);
+        }
+    }
+    Ok(moved.into_iter().collect())
 }
 
 /// What a row's geometry lost as it was read.

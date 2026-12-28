@@ -248,6 +248,25 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                 format!("{name}: {table} stored different values for {changed} feature(s). The layer now shows the saved values"),
             ));
         }
+        if saved.changed_unread > 0 {
+            s.say(rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::ChangedDatabase,
+                format!(
+                    "{name}: {table} changed or deleted {} saved feature(s) as the save was committed, and they couldn't be read back. \
+                     Discard Edits loads the rows as they are now",
+                    saved.changed_unread
+                ),
+            ));
+        }
+        if saved.unchecked {
+            s.notify(
+                format!(
+                    "{name}: the edits were saved to {table}, but the rows couldn't be checked for changes the database made as the save \
+                     was committed. Discard Edits loads the rows as they are now"
+                ),
+                true,
+            );
+        }
         if let Some(note) = drops.note(&super::saved_target(&name, &table)) {
             s.say(note);
         }
