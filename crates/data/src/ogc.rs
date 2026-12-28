@@ -3882,7 +3882,9 @@ pub fn max_decoded_bytes() -> usize {
 }
 
 /// A non-empty `sortBy=...` query parameter in `url`, in any case.
-/// A `;` separates here too, so an option after one never rides along with `sortBy`.
+/// A `;` separates here whatever the address, not only a WFS's ([`asks_wfs`]): this is copied from a
+/// service's address to its requests, which can go to another host, so what follows a `;` (a token,
+/// say) never rides along with `sortBy`.
 fn wfs_sort_param(url: &str) -> Option<&str> {
     let q = crate::login_address::inner(url).split('#').next().and_then(|u| u.split_once('?')).map_or("", |(_, q)| q);
     query_params(q, true)
@@ -5809,7 +5811,8 @@ impl Pages {
                     *offset = offset.saturating_add(returned);
                     *pages += 1;
                     *prev_page = current_page;
-                    // Rows already held count too, so a server repeating them can't go on forever.
+                    // Counted by the rows the server gave, those already held too, so one that repeats them
+                    // can't go on forever: the rows held can be fewer than the limit when this stops.
                     if (*offset as u64) < *matched && (*offset >= self.max || *pages >= MAX_LINKED_PAGES) {
                         let (key, offset, pages) = (key.clone(), *offset, *pages);
                         return self.stop(crate::loss::Note::loss(
