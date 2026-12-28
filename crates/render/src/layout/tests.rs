@@ -10753,7 +10753,8 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     ];
     for (s, ends) in &near_edges {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        for (_, b) in draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle)) {
+        for (_, b) in draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, (f64::from(w), f64::from(h)), Drawn::Shape(&FrameShape::Rectangle))
+        {
             assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= w && b[3] <= h, "{ends:?}: {b:?}");
         }
     }
@@ -10763,7 +10764,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     // goes left of both its names, not above them out of the frame.
     let credit_clear = |(w, h): (f32, f32), s: &Section, ends: SectionEnds, tw: f32| {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        let names = draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle));
+        let names = draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0, (f64::from(w), f64::from(h)), Drawn::Shape(&FrameShape::Rectangle));
         let (bottom, right) = attribution_inset((w, h), tw, &names);
         let size = crate::ATTRIBUTION_SIZE;
         let (cx, cy) = (crate::attribution_center(w, tw, right), h - bottom - size * 0.9);
@@ -10786,7 +10787,13 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
                 (SectionLine::Horizontal(at), [(0.0, 50.0), (length, 50.0)])
             };
             let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-            let names = draw_sections(&mut pm, &[(&section(line), ends.to_vec())], 1.0, Drawn::Shape(&FrameShape::Rectangle));
+            let names = draw_sections(
+                &mut pm,
+                &[(&section(line), ends.to_vec())],
+                1.0,
+                (f64::from(w), f64::from(h)),
+                Drawn::Shape(&FrameShape::Rectangle),
+            );
             let [(_, a), (_, b)] = names[..] else { panic!("two names") };
             assert!(a[2] <= b[0] + 1e-3 || a[3] <= b[1] + 1e-3, "{length} {vertical}: {a:?} {b:?}");
             let tall = a[3] - a[1];
@@ -10811,7 +10818,7 @@ fn a_section_over_the_ground_is_drawn_through_its_places() {
     assert!(near(trace[0], (40.0, 160.0)) && near(*trace.last().unwrap(), (360.0, 160.0)));
     let section = Section::new("A".into(), line.clone());
     let mut pm = Canvas::new(400, 200).unwrap();
-    let names = draw_sections(&mut pm, &[(&section, trace)], 1.0, Drawn::Shape(&FrameShape::Rectangle));
+    let names = draw_sections(&mut pm, &[(&section, trace)], 1.0, (400.0, 200.0), Drawn::Shape(&FrameShape::Rectangle));
     let at_vertex = pm.pixmap().pixel(200, 40).unwrap();
     assert!(at_vertex.alpha() > 0, "the line turns there");
     assert_eq!(pm.pixmap().pixel(200, 160).unwrap().alpha(), 0, "not straight from end to end");
@@ -10840,7 +10847,10 @@ fn a_ground_sections_names_are_in_the_shape_and_apart() {
         let line = SectionLine::Path(places.iter().map(|&p| ll(p)).collect());
         let trace = section_trace(&map, &cam, (w, h), shape, &line).unwrap();
         let mut pm = Canvas::new((w * ppp) as u32, (h * ppp) as u32).unwrap();
-        draw_sections(&mut pm, &[(&Section::new("A".into(), line), trace)], ppp, shape).into_iter().map(|(_, b)| b).collect::<Vec<_>>()
+        draw_sections(&mut pm, &[(&Section::new("A".into(), line), trace)], ppp, (w, h), shape)
+            .into_iter()
+            .map(|(_, b)| b)
+            .collect::<Vec<_>>()
     };
     let apart = |a: &[f32; 4], b: &[f32; 4]| a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1];
     // Ends 1 mm inside a round frame's edge, at the right and at a slant, where the box's corners
@@ -10885,7 +10895,32 @@ fn a_ground_sections_names_are_in_the_shape_and_apart() {
     let gaps = gaps(FrameShape::Polygon(slot));
     assert!(gaps.len() == 1 && gaps[0].names_only, "{gaps:?}");
     let note = sections_notice(&gaps.into_iter().map(|g| (g, 1)).collect(), 1).unwrap();
-    assert_eq!(note, "1 section line(s) drawn without names: 'A' of Frame (1): the frame has no room for them near the line's ends");
+    assert_eq!(note.text, "1 section line(s) drawn without names: 'A' of Frame (1): the frame has no room for them near the line's ends");
+    assert_eq!(note.loss, Some(rustgis_data::loss::LossCode::DroppedSectionLine));
+}
+
+/// The names are drawn exactly when no notice says they aren't, whatever the frame's size: its
+/// pixels are whole, its points aren't.
+#[test]
+fn names_are_drawn_unless_said_not_to_be() {
+    let at = Coord::new(0.0, 0.0);
+    let (w, mut seen) = (300.0, [0, 0]);
+    for tenths in 60..=76 {
+        let h = f64::from(tenths) / 10.0;
+        let map = Map::new("m");
+        let cam = frame_camera(&map, at, 1e6, 0.0, 0.0);
+        let ll = |x: f64| map.to_lonlat(cam.to_map(x, h / 2.0, w, h)).unwrap();
+        let red = Section { color: Rgba::rgb(255, 0, 0), width: 0.5, ..Section::new("A".into(), SectionLine::Line([ll(50.0), ll(250.0)])) };
+        let mut l = Layout::new("Layout", 200.0, 100.0);
+        l.add("Frame", (0.0, 0.0, w / PT_PER_MM, h / PT_PER_MM), frame_kind_with(at, 1e6, FrameShape::Rectangle, vec![red]));
+        let said = !sections_not_drawn(&l, std::slice::from_ref(&map)).is_empty();
+        let pm = render(&l, &mut [map], 96.0, &PageInfo::default()).unwrap();
+        // The name's box is red well off the line, which is half a point wide.
+        let named = (50..80).any(|x| pm.pixel(x, 1).is_some_and(|p| p.red() > 200 && p.green() < 60));
+        assert_eq!(named, !said, "{h} points high");
+        seen[usize::from(said)] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
 /// A map frame of map "m" with these section lines.
@@ -11112,8 +11147,8 @@ fn section_lines_are_drawn_over_their_frame() {
     let gaps = sections_not_drawn(&l, &[map]);
     assert_eq!(gaps.iter().map(|g| (g.frame, g.section.as_str())).collect::<Vec<_>>(), vec![(1, "A")]);
     let note = |pages| sections_notice(&gaps.iter().cloned().map(|g| (g, 2)).collect(), pages).unwrap();
-    assert_eq!(note(1), "1 section line(s) not drawn: 'A' of Frame (1): its place is outside the frame");
-    assert!(note(5).contains("'A' of Frame (1) on 2 of 5 pages: "), "{}", note(5));
+    assert_eq!(note(1).text, "1 section line(s) not drawn: 'A' of Frame (1): its place is outside the frame");
+    assert!(note(5).text.contains("'A' of Frame (1) on 2 of 5 pages: "), "{}", note(5).text);
     assert_eq!(sections_notice(&BTreeMap::new(), 5), None);
     // A frame whose map is missing draws none of its own.
     let gaps = sections_not_drawn(&l, &[]);

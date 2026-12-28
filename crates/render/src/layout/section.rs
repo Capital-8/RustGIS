@@ -403,12 +403,12 @@ pub fn sections_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<SectionGap> {
 /// What an export of `pages` pages says of the section lines not drawn, each with the pages it is
 /// missing from, by reason: one notice, the lines counted, the first ten named, then as much of those
 /// drawn without their names; `None` for none.
-pub fn sections_notice(gaps: &BTreeMap<SectionGap, usize>, pages: usize) -> Option<String> {
+pub fn sections_notice(gaps: &BTreeMap<SectionGap, usize>, pages: usize) -> Option<rustgis_data::loss::Note> {
     let said: Vec<String> = [(false, "not drawn"), (true, "drawn without names")]
         .into_iter()
         .filter_map(|(names_only, what)| gaps_said(gaps.iter().filter(|(g, _)| g.names_only == names_only), what, pages))
         .collect();
-    (!said.is_empty()).then(|| said.join(". "))
+    (!said.is_empty()).then(|| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedSectionLine, said.join(". ")))
 }
 
 /// The part of [`sections_notice`] on the lines `what` is said of.
@@ -520,7 +520,7 @@ fn name_places(trace: &[(f64, f64)], length: f64, half: (f64, f64), (w, h): (f64
     let inset = (1.0 + ux.abs() * hw + uy.abs() * hh).min(length / 2.0);
     let near = std::iter::once((end.0 + ux * inset, end.1 + uy * inset));
     let steps = (4.0 * (hw + hh)).ceil() as usize;
-    let along = (1..=steps).map(move |i| inset + i as f64).take_while(move |d| *d <= length).filter_map(move |d| point_along(trace, d));
+    let along = points_along(trace, (1..=steps).map(move |i| inset + i as f64).take_while(move |d| *d <= length));
     let beside = (2..=6).flat_map(move |r| {
         let (rx, ry) = ((hw + 1.0) * f64::from(r) / 2.0, (hh + 1.0) * f64::from(r) / 2.0);
         (0..16).map(|i| f64::from(i) / 16.0 * std::f64::consts::TAU).map(move |t| (end.0 + rx * t.cos(), end.1 + ry * t.sin()))
@@ -529,26 +529,40 @@ fn name_places(trace: &[(f64, f64)], length: f64, half: (f64, f64), (w, h): (f64
     near.chain(along).chain(beside).map(move |(x, y)| NameBox::around((inside(x, hw, w), inside(y, hh, h)), half))
 }
 
-/// The point `d` points along `trace`, if it is that long.
-fn point_along(trace: &[(f64, f64)], mut d: f64) -> Option<(f64, f64)> {
-    trace.iter().zip(trace.iter().skip(1)).find_map(|(p, q)| {
-        let long = (q.0 - p.0).hypot(q.1 - p.1);
-        if d <= long && long > 0.0 {
-            return Some((p.0 + (q.0 - p.0) * d / long, p.1 + (q.1 - p.1) * d / long));
+/// The points as far along `trace` as each of `at` (points, never less than the one before), as many
+/// as it is long enough for: `trace` is walked once.
+fn points_along(trace: &[(f64, f64)], at: impl Iterator<Item = f64>) -> impl Iterator<Item = (f64, f64)> {
+    let mut pieces = trace.iter().zip(trace.iter().skip(1));
+    let (mut piece, mut before) = (pieces.next(), 0.0);
+    at.map_while(move |d| {
+        loop {
+            let (p, q) = piece?;
+            let long = (q.0 - p.0).hypot(q.1 - p.1);
+            if d - before <= long && long > 0.0 {
+                let t = (d - before) / long;
+                return Some((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+            }
+            before += long;
+            piece = pieces.next();
         }
-        d -= long;
-        None
     })
 }
 
 /// A frame's section lines, each from end to end with its name in a box of its colour at both (A
 /// and A'), just inside them and wholly in the frame, and for one over the ground in its `shape`
 /// ([`names_over_ground`], which leaves out names that have no room); on a line too short for both at their size,
-/// smaller (down to [`SECTION_NAME_LEAST`] of it), each clear of the other. Gives the names drawn, as [`plan_grid`]
+/// smaller (down to [`SECTION_NAME_LEAST`] of it), each clear of the other. `size` is the frame's in
+/// points, as [`sections_not_drawn`] takes it: the canvas is rounded to whole pixels. Gives the names drawn, as [`plan_grid`]
 /// gives its labels, each with the edge the credit treats it as: a vertical line's names and a
 /// horizontal line's right one as right labels, which it goes left of (above, where it can't), and
 /// a horizontal line's left one as a bottom label, which it goes above.
-pub(super) fn draw_sections(pm: &mut Canvas, sections: &[(&Section, Vec<(f64, f64)>)], ppp: f64, shape: Drawn) -> Vec<(Edge, [f32; 4])> {
+pub(super) fn draw_sections(
+    pm: &mut Canvas,
+    sections: &[(&Section, Vec<(f64, f64)>)],
+    ppp: f64,
+    size: (f64, f64),
+    shape: Drawn,
+) -> Vec<(Edge, [f32; 4])> {
     let k = ppp as f32;
     let (fw, fh) = (pm.width() as f32, pm.height() as f32);
     // A centre `c` of a box `half` across, inside `0..size` when the box fits there.
@@ -566,7 +580,6 @@ pub(super) fn draw_sections(pm: &mut Canvas, sections: &[(&Section, Vec<(f64, f6
         }
     }
     // The names over every line.
-    let size = (f64::from(fw) / ppp, f64::from(fh) / ppp);
     let bounds = std::cell::OnceCell::new();
     for (s, trace) in sections {
         let at = |p: &(f64, f64)| (p.0 as f32 * k, p.1 as f32 * k);
