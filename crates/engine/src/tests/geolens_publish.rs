@@ -4235,6 +4235,140 @@ fn an_older_publish_of_a_dataset_keeps_the_newer_publisher_alone_or_with_a_map()
     }
 }
 
+/// Sequence numbers follow synchronous dispatch, not when a worker reaches capabilities; servers
+/// with the same dataset key do not suppress each other; an older confirmed create fills a missing
+/// id and link left by a newer unconfirmed publish; and reopening a saved project reconciles its
+/// stale publisher when an older completion lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dataset_publish_sequence_edge_cases() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1. Sequence follows dispatch order even when the older worker runs after the newer finishes.
+    for map_first in [false, true] {
+        let server = GeoLens::new();
+        let d = dir("dispatch-order");
+        let (mut s, c) = session(&server, &d);
+        let layer = json!({"connection": c, "layer": "pontos", "update": true});
+        let map = json!({"connection": c, "target": "webMap", "update": true});
+        s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+        s.run("share.publishGeoLens", &layer).unwrap();
+        analyze_map(&mut s, &c);
+        s.run("share.publishGeoLens", &map).unwrap();
+        s.run("project.save", &json!({})).unwrap();
+
+        let (older, newer) = if map_first { (&map, &layer) } else { (&layer, &map) };
+        let run = export_start(&mut s, "share.publishGeoLens", older).unwrap();
+        let started = run.started();
+
+        // Run the newer publish to completion before the older worker executes capabilities().
+        s.run("project.save", &json!({"path": d.0.join("copy.rgis")})).unwrap();
+        s.run("share.publishGeoLens", newer).unwrap();
+
+        let done = run.run(&Control::new());
+        export_land(&mut s, started, done).unwrap();
+        let own = geolens_items(&s).into_iter().find(|i| i.kind == "geolens").unwrap().remote.unwrap();
+        assert!(own.project.ends_with("copy.rgis"), "map_first={map_first}: {}", own.project);
+    }
+
+    // 2. Two servers sharing the same dataset key are tracked independently.
+    {
+        let server_a = GeoLens::new();
+        let server_b = GeoLens::new();
+        let d = dir("two-servers");
+        let (mut s, c_a) = session(&server_a, &d);
+        let c_b = s
+            .run("connection.new", &json!({"kind": "ogcapi", "address": server_b.api, "auth": "header", "keyName": "X-Api-Key"}))
+            .unwrap()["id"]
+            .clone();
+        s.run("connection.login", &json!({"id": c_b, "apiKey": KEY, "allowInsecure": true})).unwrap();
+        let a_info = s.run("share.analyzeGeoLens", &json!({"connection": c_a, "layer": "pontos"})).unwrap();
+        let b_info = s.run("share.analyzeGeoLens", &json!({"connection": c_b, "layer": "pontos"})).unwrap();
+        let shared_key = a_info["datasetKey"].as_str().unwrap().to_string();
+        for item in &mut s.project.shared {
+            if item.id == b_info["item"].as_u64().unwrap() as u32 {
+                item.remote.as_mut().unwrap().dataset_key = shared_key.clone();
+            }
+        }
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+
+        let pub_a = json!({"connection": c_a, "layer": "pontos", "item": a_info["item"], "update": true});
+        let pub_b = json!({"connection": c_b, "layer": "pontos", "item": b_info["item"], "update": true});
+        let run_a = export_start(&mut s, "share.publishGeoLens", &pub_a).unwrap();
+        let started_a = run_a.started();
+        let done_a = run_a.run(&Control::new());
+
+        // Server B publishes later and lands first with the same dataset key.
+        s.run("share.publishGeoLens", &pub_b).unwrap();
+        export_land(&mut s, started_a, done_a).unwrap();
+
+        let item_a = geolens_items(&s).into_iter().find(|i| i.id == a_info["item"].as_u64().unwrap() as u32).unwrap();
+        let remote_a = item_a.remote.unwrap();
+        assert!(remote_a.project.ends_with("m.rgis"), "{}", remote_a.project);
+        assert!(remote_a.dataset_id.is_some(), "server A dataset_id missing");
+        assert!(!item_a.path.is_empty(), "server A link missing");
+    }
+
+    // 3. An older confirmed create fills dataset_id and link when a newer publish lost its reply.
+    {
+        let server = GeoLens::new();
+        let d = dir("fill-confirmed-create");
+        let (mut s, c) = session(&server, &d);
+        let layer = json!({"connection": c, "layer": "pontos", "update": true});
+        s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+
+        let run = export_start(&mut s, "share.publishGeoLens", &layer).unwrap();
+        let started = run.started();
+        let done = run.run(&Control::new());
+
+        s.run("project.save", &json!({"path": d.0.join("copy.rgis")})).unwrap();
+        server.behaviour.lock().unwrap().fail = Some(("datasets", 504));
+        assert!(s.run("share.publishGeoLens", &layer).is_err());
+        server.behaviour.lock().unwrap().fail = None;
+
+        export_land(&mut s, started, done).unwrap();
+        let own = geolens_items(&s).into_iter().find(|i| i.kind == "geolens").unwrap();
+        let remote = own.remote.unwrap();
+        assert!(remote.project.ends_with("copy.rgis"), "{}", remote.project);
+        assert!(remote.dataset_id.is_some(), "missing dataset_id from older confirmed create");
+        assert!(!own.path.is_empty(), "missing link from older confirmed create");
+    }
+
+    // 4. Reopening a saved project with a stale publisher reconciles it when an older callback lands.
+    {
+        let server = GeoLens::new();
+        let d = dir("reopened-reconcile");
+        let (mut s, c) = session(&server, &d);
+        let orig = d.0.join("m.rgis");
+        let copy = d.0.join("copy.rgis");
+        let layer = json!({"connection": c, "layer": "pontos"});
+        let layer_update = json!({"connection": c, "layer": "pontos", "update": true});
+        let map_update = json!({"connection": c, "target": "webMap", "update": true});
+        s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+        s.run("project.save", &json!({"path": orig})).unwrap();
+        s.run("share.publishGeoLens", &layer_update).unwrap();
+        analyze_map(&mut s, &c);
+        s.run("project.save", &json!({})).unwrap();
+
+        s.run("project.save", &json!({"path": copy})).unwrap();
+        let run = export_start(&mut s, "share.publishGeoLens", &layer_update).unwrap();
+        let started = run.started();
+        let done = run.run(&Control::new());
+
+        // Newer map publish from copy lands first, then user reopens orig.
+        s.run("share.publishGeoLens", &map_update).unwrap();
+        s.run("project.open", &json!({"path": orig})).unwrap();
+        export_land(&mut s, started, done).unwrap();
+
+        let err = s.run("share.publishGeoLens", &layer).unwrap_err();
+        assert!(err.starts_with("(publish.update)") && err.contains("copy.rgis"), "{err}");
+    }
+}
+
 /// As above, for a map that shows only layers read from the server, so no dataset is sent.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

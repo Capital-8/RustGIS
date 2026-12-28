@@ -21,8 +21,8 @@ use sha2::Digest;
 use super::desktop::{
     Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, catalog_title, connect,
     dataset_id, dataset_landed, date_fields, dates_note, export, flag, follow, mark_dataset_sent, new_key, next_publish, on_server_dataset,
-    one_line, page, refusal, refused_request, refused_status, refused_why, same_server, saved_with, sent_item, to_go_ahead, unique_map,
-    valid_key, wrote,
+    one_line, page, reconcile_newer_dataset, refusal, refused_request, refused_status, refused_why, same_server, saved_with, sent_item,
+    server_key, to_go_ahead, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -1185,7 +1185,8 @@ impl Record {
         *newest = self.seq.max(*newest);
         let mut newer = Vec::new();
         for d in &self.datasets {
-            if let Some(project) = dataset_landed(s, &d.key, self.seq, &self.project) {
+            if let Some(project) = dataset_landed(s, &self.server, &d.key, self.seq, &self.project) {
+                reconcile_newer_dataset(s, &self.server, &d.key, &project, d.dataset.as_deref(), d.link.as_deref());
                 newer.push((d.key.as_str(), project));
                 continue;
             }
@@ -1450,6 +1451,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
     let (catalog, catalog_cut) = catalog_title(&s.title());
     let opened = s.opened;
     let file_name = Path::new(&project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let seq = next_publish();
     Ok(Box::new(move || {
         let Target { m, api: server, bound, connection, .. } = t;
         let key = remote.dataset_key.clone();
@@ -1471,7 +1473,6 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         if sends_features(&m, &shows) {
             caps.vector_ext()?;
         }
-        let seq = next_publish();
         let mut record = Record {
             id: item.id,
             key: key.clone(),
@@ -1966,11 +1967,15 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 // By the items, not the maps written: a map only stopped publishes reached has none.
                 s.geolens_map_sent.retain(|k, _| kept(k));
                 let items = s.project.shared.iter().chain(&s.project.removed_shared);
-                let used: std::collections::HashSet<&str> = items
+                let used: std::collections::HashSet<(String, String)> = items
                     .filter_map(|i| i.remote.as_ref())
-                    .flat_map(|r| std::iter::once(r.dataset_key.as_str()).chain(r.datasets.iter().map(|d| d.key.as_str())))
+                    .flat_map(|r| {
+                        let server = server_key(&r.server);
+                        std::iter::once((server.clone(), r.dataset_key.clone()))
+                            .chain(r.datasets.iter().map(move |d| (server.clone(), d.key.clone())))
+                    })
                     .collect();
-                s.geolens_datasets_published.retain(|k, _| used.contains(k.as_str()));
+                s.geolens_datasets_published.retain(|k, _| used.contains(k));
             }
             match record.mark(s, stale, true) {
                 Some(i) if !stale => {

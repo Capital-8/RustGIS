@@ -1322,11 +1322,11 @@ pub struct Session {
     /// one that stopped before that still keeps its publisher from an older one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geolens_map_sent: std::collections::HashMap<String, u64>,
-    /// The newest publish that landed of each dataset, by its key (a random one per dataset, so
-    /// unique across servers), alone or with any map. An older one landing later keeps what it sent,
-    /// and its publisher. Only a map publish that lands drops the ones no item uses any more.
+    /// The newest publish that landed of each dataset, by its server and key, alone or with any
+    /// map. An older one landing later keeps what it sent, and its publisher. Only a map publish
+    /// that lands drops the ones no item uses any more.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) geolens_datasets_published: std::collections::HashMap<String, cmd::geolens::DatasetPublished>,
+    pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), cmd::geolens::DatasetPublished>,
     /// The last Similar request that applied selection here, independently of external intent.
     pub(crate) similar_selected: (u64, u64),
     /// Bumped each time another project replaces this one (new, open, sample, template), however
