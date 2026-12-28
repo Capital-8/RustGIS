@@ -6057,8 +6057,11 @@ mod tests {
         let mut conn = Conn::new(cfg, tls, true, false, None);
         conn.clients = Pool::new(2, None);
         let src = PostgisSource { conn: Arc::new(conn), ..source("POINT") };
+        let listener = &listener;
         std::thread::scope(|s| {
-            let (listener, conn) = (&listener, &src.conn);
+            // Taken in, so that its clients close at the end of this block, which ends their servers.
+            let src = src;
+            let conn = src.conn.clone();
             let _server = std::thread::Builder::new()
                 .spawn_scoped(s, move || {
                     for id in ["111", "222"] {
@@ -6090,9 +6093,6 @@ mod tests {
             rows.note(id("111:gis"));
             rows.note(id("111:gis"));
             assert_eq!(rows.read_from(), Some(None));
-            // The clients close, which ends their servers.
-            conn.reconnect_gen.fetch_add(1, Ordering::AcqRel);
-            let _ = conn.clients.take(|| Err(DataError::Format("done".into()))).map(|mut l| l.client = None);
         });
     }
 

@@ -1175,10 +1175,10 @@ pub(crate) struct LivePostgisLayer {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LivePostgisLayer {
-    /// Current server identity, reading the live source handle when present so reconnect
-    /// invalidation is visible immediately without waiting for `sync_live_postgis`.
-    pub(crate) fn current_server_id(&self) -> Option<String> {
-        if let Some(src) = &self.live_source { src.postgis_server_id() } else { self.server_id.clone() }
+    /// The servers it reads, `None` for one not known, reading the live source handle when present
+    /// so reconnect invalidation is visible immediately without waiting for `sync_live_postgis`.
+    pub(crate) fn servers(&self) -> Vec<Option<String>> {
+        self.live_source.as_deref().map_or_else(|| vec![self.server_id.clone()], rustgis_map::source::postgis_servers)
     }
 }
 
