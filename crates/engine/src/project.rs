@@ -733,6 +733,10 @@ pub struct Project {
     /// unless the open takes them first to count them with its own reads; never saved.
     #[serde(skip)]
     pub(crate) unread_rasters: Tally,
+    /// The settings that didn't read of tile layers an import made raster layers, counted by the
+    /// next repair with the other tile layers'; never saved.
+    #[serde(skip)]
+    pub(crate) converted_tile_settings: Tally,
     /// The layouts a read couldn't take halos in as given, each with how many of its elements
     /// ([`halos_unread_notice`]), consumed likewise.
     #[serde(skip)]
@@ -1879,6 +1883,7 @@ impl Project {
             read_notices: Vec::new(),
             styles_unread: 0,
             unread_rasters: Tally::default(),
+            converted_tile_settings: Tally::default(),
             halos_unread: Vec::new(),
             turns_dropped: Vec::new(),
             format: FORMAT,
@@ -2224,7 +2229,7 @@ impl Project {
             .into_iter()
             .map(|(code, text)| (ReadPart::Layouts, ReadNotice::loss(code, text)))
             .collect();
-        let mut done = Repaired::default();
+        let mut done = Repaired { tile_settings: std::mem::take(&mut self.converted_tile_settings), ..Repaired::default() };
         let (mut unread_rasters, mut unread_vectors, mut unread_tiles) = (Tally::default(), Tally::default(), Tally::default());
         // Files skip the commands' limits, and notebooks and presentations are found (and
         // notebooks trusted) by name, so names are made unique.
@@ -4136,16 +4141,6 @@ pub(crate) fn tile_notices(repairs: rustgis_map::tiles::TileRepairs, name: &str)
     done.notices(name, "while checking the tile layer").into_iter().map(|(_, n)| n).collect()
 }
 
-/// The settings that didn't read of the tile layers of a map file named `map`, by layer, said once
-/// as a project's are.
-pub(crate) fn map_tile_notices(settings: &[(usize, String)], map: &str) -> Vec<ReadNotice> {
-    let mut done = Repaired::default();
-    for (n, layer) in settings {
-        done.tile_settings.add(*n, layer);
-    }
-    done.notices(map, "while importing the map").into_iter().map(|(_, n)| n).collect()
-}
-
 /// What [`Project::repair`] removed, cut or renamed outside the layouts, for its notices.
 #[derive(Default)]
 struct Repaired {
@@ -4579,6 +4574,7 @@ impl Durable for Project {
             read_notices: _,
             styles_unread: _,
             unread_rasters: _,
+            converted_tile_settings: _,
             halos_unread: _,
             turns_dropped: _,
             format: _,

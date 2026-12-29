@@ -642,6 +642,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // project's do (`connections::resolve_project`).
     let defer_databases = super::project::defer_point_clouds(s);
     let map = crate::project::parsed::<Map>(&text, "map file").inspect_err(|_| super::connections::restore_active(s))?;
+    let mut converted = crate::project::Tally::default();
     let (maps, named): (Vec<Map>, _) = match map {
         Ok(mut m) => {
             if crate::project::ensure_map_imports_complete(&m).is_err() {
@@ -671,30 +672,10 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                 );
                 s.notify_loss(rustgis_data::loss::LossCode::ChangedTruncated, text);
             }
-            // Its tile layers' settings that didn't read, as a project's are said: of those kept (whose
-            // address can be fetched, as many as a map takes), before the COGs among them become
-            // raster layers. A file named from a folder not known here is kept without a look at it.
-            let (mut kept, mut unread) = (0usize, Vec::new());
-            for t in &mut m.tiles {
-                let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
-                let unbound = t.local_file().is_some_and(rustgis_map::paths::is_project_relative);
-                let mut checked = t.clone();
-                if unbound {
-                    checked.error = Some(String::new());
-                }
-                if checked.repair_counted().is_err() {
-                    continue;
-                }
-                if !super::tiles::cog_tile_is_raster(t) {
-                    kept += 1;
-                    if kept > rustgis_map::tiles::MAX_TILE_LAYERS {
-                        continue;
-                    }
-                }
-                unread.push((settings, t.name.clone()));
-            }
-            for notice in crate::project::map_tile_notices(&unread, &m.name) {
-                s.say_read(notice);
+            // The settings that didn't read of the tile layers about to become raster layers, said with
+            // those of the ones that stay tile layers.
+            for t in m.tiles.iter().filter(|t| super::tiles::cog_tile_is_raster(t)) {
+                converted.add(usize::try_from(t.unread).unwrap_or(usize::MAX), &t.name);
             }
             // An older map file's plain COG tile layers open as raster layers read in place, as a
             // project's do (a project imported had them opened as it was read).
@@ -802,6 +783,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // Repair what was read (rasters reopen, cameras clamp); the sources that read S3 wait for
     // the saved connection that is to read them.
     let when = if s.project.maps.len().saturating_sub(first_map) == 1 { "while importing the map" } else { "while importing the maps" };
+    s.project.converted_tile_settings = converted;
     for notice in s.project.normalize_after(when, defer_databases) {
         s.say_read(notice);
     }

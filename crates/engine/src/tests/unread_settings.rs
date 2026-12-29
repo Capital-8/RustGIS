@@ -93,36 +93,37 @@ fn a_tile_layers_unread_settings_are_said_wherever_it_ends_up() {
         tile["bounds"] = json!([1, 2]);
         tile
     };
+    // What an import says of them: once, however many.
     let imported = |tiles: Vec<Value>| {
         let mut map = map.clone();
         map["tiles"] = json!(tiles);
         let mut s = super::world();
         let from = s.notices.len();
         s.run("map.import", &json!({"text": map.to_string()})).unwrap();
-        s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).count()
+        let said: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).collect();
+        assert!(said.len() < 2 && said.iter().all(|n| n.loss() == Some(LossCode::ChangedRepaired)), "{said:?}");
+        said.first().map(|n| n.text.clone()).unwrap_or_default()
     };
     let mut cog = damaged(tile.clone(), "Scene");
     cog["url"] = json!("https://tiles.example/scene.tif");
     cog["kind"] = json!("cog");
-    assert_eq!(imported(vec![cog]), 1);
+    let said_of = imported(vec![cog.clone()]);
+    assert!(said_of.contains(": 1 tile") && said_of.contains("Scene"), "{said_of}");
+    // With one that stays a tile layer, and a setting of its own out of range.
+    let mut thick = damaged(tile.clone(), "Streets");
+    thick["opacity"] = json!(2);
+    let said_of = imported(vec![cog, thick]);
+    assert!(said_of.contains(": 3 tile") && said_of.contains("Scene") && said_of.contains("Streets"), "{said_of}");
     let mut many = vec![tile.clone(); rustgis_map::tiles::MAX_TILE_LAYERS];
     many.push(damaged(tile.clone(), "Last"));
-    assert_eq!(imported(many), 0);
-    // Several are said once, with their count and names.
-    let mut both = map.clone();
-    both["tiles"] = json!([damaged(tile.clone(), "One"), damaged(tile.clone(), "Two")]);
-    let mut s = super::world();
-    let from = s.notices.len();
-    s.run("map.import", &json!({"text": both.to_string()})).unwrap();
-    let said_of: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).collect();
-    assert_eq!(said_of.len(), 1, "{said_of:?}");
-    assert!(["2 tile", "One", "Two"].iter().all(|part| said_of[0].text.contains(part)), "{said_of:?}");
+    assert_eq!(imported(many), "");
     // Those left out for their address take no place, and say nothing of their settings.
     let mut unusable = damaged(tile.clone(), "Unusable");
     unusable["url"] = json!("nowhere/{z}/{x}/{y}.png");
     let mut after = vec![unusable; rustgis_map::tiles::MAX_TILE_LAYERS];
     after.push(damaged(tile.clone(), "Kept"));
-    assert_eq!(imported(after), 1);
+    let said_of = imported(after);
+    assert!(said_of.contains(": 1 tile") && said_of.contains("Kept") && !said_of.contains("Unusable"), "{said_of}");
 
     let mut project = whole.clone();
     let mut area = map.clone();
