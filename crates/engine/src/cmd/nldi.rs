@@ -199,9 +199,9 @@ fn navigate(s: &mut Session, p: &Value) -> CmdResult {
     let n = fc["features"].as_array().map_or(0, Vec::len);
     let look = if source == "flowlines" { Look::Navigation } else { Look::Sites };
     let label = format!("NLDI {} {source} ({distance} km)", nldi::mode_label(mode).to_lowercase());
-    let name = name(p, label);
-    let id = add(s, &fc, &name, look)?;
-    say_lost(s, &name, lost);
+    let layer = name(p, label);
+    let id = add(s, &fc, &layer, look)?;
+    say_lost(s, &layer, lost);
     if id.is_none() {
         s.notify(format!("the NLDI found no {source} {} within {distance} km of COMID {c}", nldi::mode_label(mode).to_lowercase()), false);
     }

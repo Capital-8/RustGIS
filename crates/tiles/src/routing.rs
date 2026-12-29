@@ -218,7 +218,7 @@ fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
     let mut steps = Vec::new();
     let mut stops_m = Vec::new();
     let mut summary: Vec<String> = Vec::new();
-    let (mut steps_left, mut points_left) = (0usize, 0usize);
+    let (mut steps_left, mut points_left, mut unread) = (0usize, 0usize, 0usize);
     for leg in r.get("legs")?.as_array()? {
         if let Some(s) = leg.get("summary").and_then(Value::as_str).filter(|s| !s.is_empty())
             && !summary.iter().any(|x| x == s)
@@ -230,11 +230,14 @@ fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
                 steps_left += 1;
                 continue;
             }
-            let pts = s
-                .get("geometry")
-                .and_then(Value::as_str)
-                .and_then(|g| rustgis_data::interop::decode_polyline(g, 6).ok())
-                .unwrap_or_default();
+            // A line that doesn't decode, or leaves the earth, is none of it.
+            let pts = match s.get("geometry") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(g) => g.as_str().and_then(|g| rustgis_data::interop::decode_polyline(g, 6).ok()).unwrap_or_else(|| {
+                    unread += 1;
+                    Vec::new()
+                }),
+            };
             let at_m = along.last().copied().unwrap_or(0.0);
             for p in pts {
                 if !valid(p.x, p.y) {
@@ -316,6 +319,10 @@ fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
     if points_left > 0 {
         let text = format!("the route's line holds its first {most_points} points: the last {points_left} are left out");
         lost.push(Note::loss(LossCode::DroppedOverLimit, text));
+    }
+    if unread > 0 {
+        let text = format!("the line of {unread} steps couldn't be read: the route goes straight past them");
+        lost.push(Note::loss(LossCode::DroppedValue, text));
     }
     Some(Route {
         lost,
@@ -562,6 +569,13 @@ mod tests {
         assert!(route(r, MAX_STEPS, whole.line.len()).unwrap().lost.is_empty());
         let cut = route(r, MAX_STEPS, 2).unwrap();
         assert_eq!((cut.line.len(), cut.lost.len()), (2, 1));
+        // So does one whose step has a line that doesn't read; a step without one loses nothing.
+        for (line, lost) in [(Value::from("not a line"), 1), (7.into(), 1), (Value::Null, 0), ("".into(), 0)] {
+            let mut odd = r.clone();
+            odd["legs"][0]["steps"][0]["geometry"] = line;
+            let odd = route(&odd, MAX_STEPS, MAX_LINE).unwrap();
+            assert_eq!(odd.lost.iter().map(|n| n.loss).collect::<Vec<_>>(), vec![Some(LossCode::DroppedValue); lost]);
+        }
     }
 
     /// Distances along a route are on the WGS 84 ellipsoid, as the Measure tool's are, and so is
