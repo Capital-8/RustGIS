@@ -468,6 +468,9 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                         if let Some((text, running)) = crate::jupyterui::status(app) {
                             let color = if running { t.accent_text } else { t.text_dim };
                             let resp = ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).sense(Sense::click()));
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Stop JupyterLab and its kernels"))
+                            });
                             if resp.on_hover_text(tl!("Stop JupyterLab and its kernels")).clicked() {
                                 let _ = app.run("ui.jupyterLab", json!({"stop": true}));
                             }

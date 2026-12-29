@@ -221,7 +221,7 @@ fn write_starter(folder: &Path) -> Result<(), String> {
 
 /// Writes the page that goes on to `url`, readable by this user only.
 fn write_page(page: &Path, url: &str) -> Result<(), String> {
-    let _ = std::fs::remove_file(page); // One left by a run that was killed.
+    let _ = std::fs::remove_file(page); // One left by a killed app that had this process id.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -357,10 +357,20 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
         // What it started and left (a kernel, a wrapper's server) ends with it, while its id is
         // still its own.
         #[cfg(unix)]
-        if let Some(group) = group_of(&child).filter(|g| has_ended(*g)) {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        let polled = child.try_wait().inspect_err(|_| end(&mut child));
+        let polled = match group_of(&child).map(|group| (group, has_ended(group))) {
+            // Waited for only once it was seen to end: one that ends after this look is seen at the
+            // next.
+            Some((_, Ok(false))) => Ok(None),
+            Some((group, Ok(true))) => {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                child.try_wait()
+            }
+            // Not to be looked at: its id may not be its own.
+            Some((_, Err(_))) | None => child.try_wait(),
+        };
+        #[cfg(not(unix))]
+        let polled = child.try_wait();
+        let polled = polled.inspect_err(|_| end(&mut child));
         if let Some(status) = polled.map_err(|e| e.to_string())? {
             // Its Shut Down menu ends it well, once it ran.
             if running && status.success() {
@@ -467,9 +477,9 @@ fn group_of(child: &Child) -> Option<rustix::process::Pid> {
 
 /// Whether the child `id` has ended, without waiting for it, which keeps the id its own.
 #[cfg(unix)]
-fn has_ended(id: rustix::process::Pid) -> bool {
+fn has_ended(id: rustix::process::Pid) -> rustix::io::Result<bool> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
-    matches!(waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT), Ok(Some(_)))
+    waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map(|ended| ended.is_some())
 }
 
 /// Ends it: asked first on Unix, so that it shuts its kernels down, then with everything it started.
@@ -484,7 +494,7 @@ fn end(child: &mut Child) {
             let asked = Instant::now();
             while asked.elapsed() < STOPS_WITHIN {
                 // A wrapper may end before the server it started, which the signal below then ends.
-                if has_ended(group) {
+                if has_ended(group) != Ok(false) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));

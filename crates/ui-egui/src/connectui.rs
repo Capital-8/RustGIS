@@ -501,6 +501,7 @@ pub(crate) fn who_is_in(app: &RustGisApp) -> Before {
 /// user let agents in for good, or turned them off, since.
 pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
     let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
+    // (With agents on before, a relay is what they were let in for, started or not.)
     if kept || app.connect.on != Some(true) || before.on == Some(true) {
         return;
     }
@@ -508,11 +509,9 @@ pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
     if let Some(relay) = &app.relay {
         relay.set_connected_access(relay_access(app));
     }
-    if !before.relay
-        && app.relay.is_some()
-        && let Err(e) = app.run("ui.mcpRelay", json!({"stop": true}))
-    {
-        app.session.notify(e, true);
+    if !before.relay {
+        // An agent's window may have come to use it meanwhile.
+        crate::agentthreads::hand_relay_back(app);
     }
 }
 
