@@ -62,6 +62,8 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         ("bounds", json!([0, 0, 1, 1]), false),
         ("legends", json!([{"url": web}, 7]), true),
         ("legends", json!([{"url": web}]), false),
+        ("legends", json!([{"url": web, "minScale": "5"}]), true),
+        ("legends", json!([{"url": web, "minScale": 5, "maxScale": null}]), false),
         ("hiddenLayers", json!(["roads", 7]), true),
         ("hiddenLayers", json!(["roads", "roads"]), false),
     ] {
