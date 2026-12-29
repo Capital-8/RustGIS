@@ -1510,6 +1510,22 @@ mod tests {
         assert!(app.session.path.is_none(), "a package opens unsaved, so Save asks where to write a project");
     }
 
+    /// A file given at the start that doesn't open is said in the window, once, not only in a
+    /// terminal; one that opens says nothing.
+    #[test]
+    fn a_file_given_at_the_start_that_does_not_open_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("sites.csv").display().to_string();
+        std::fs::write(&good, "name,lon,lat\nA,8.5,47.4\n").unwrap();
+        let missing = dir.path().join("missing.geojson").display().to_string();
+        let mut app = super::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        for (file, said) in [(&good, 0), (&missing, 1)] {
+            let mark = app.session.notice_mark();
+            assert_eq!(super::open_files(&mut app, &[file]).len(), said);
+            assert_eq!(app.session.notices_since(mark).iter().filter(|n| n.error).count(), said, "{file}");
+        }
+    }
+
     /// Data named before a project on the command line goes into the project, as data named after it does.
     #[test]
     fn data_named_before_a_project_goes_into_it() {

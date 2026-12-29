@@ -85,9 +85,10 @@ impl Reads {
     pub(crate) fn cancel_fill(&mut self) {
         self.cancel_where(|a| matches!(a.command, "cache.fill" | "cache.auto") && a.relay.is_none());
     }
-    /// Auto Cache turned on, under way or waiting: it has been turned off since.
-    pub(crate) fn cancel_auto_cache(&mut self) {
-        self.cancel_where(|a| a.command == "cache.auto" && a.relay.is_none());
+    /// Auto Cache turned on, under way or waiting, when it was turned off since (`offs` times in
+    /// all), whether here or by an agent, a plugin or a script.
+    fn cancel_stale_auto_cache(&mut self, offs: u64) {
+        self.cancel_where(|a| a.command == "cache.auto" && a.auto_cache_offs != offs);
     }
     pub(crate) fn cancel_annotation_grid(&mut self, request: u64) {
         self.cancel_where(|a| {
@@ -190,6 +191,8 @@ struct Asked {
     origin: Option<String>,
     /// Given what the command answered when it runs, or why it didn't (cancelled, or left).
     then: Option<Completion>,
+    /// How often Auto Cache had been turned off when it was asked.
+    auto_cache_offs: u64,
     /// A direct relay archive call owns its real completion, rather than a Native callback.
     relay: Option<rustgis_assistant::relay::Relay>,
     /// The recording it was asked in, the only one its step goes to ([`RustGisApp::current_recording_gen`]).
@@ -616,6 +619,7 @@ fn run_presented(
         retried_overview: false,
         replaces: (command == "project.open").then(|| revision(app)),
         history: app.session.undo_height(),
+        auto_cache_offs: app.session.auto_cache_offs,
     };
     if command == "project.open" {
         // Text still being typed in the Format pane (a map text's, a layout element's) is saved
@@ -700,6 +704,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
         retried_overview: false,
         replaces: None,
         history: app.session.undo_height(),
+        auto_cache_offs: app.session.auto_cache_offs,
     };
     app.reads.leave_cancelled();
     if busy(app) {
@@ -1230,6 +1235,7 @@ pub(crate) fn follow_stack(app: &mut RustGisApp, before: u64) {
 fn land_reads(app: &mut RustGisApp) -> bool {
     // History an ended edit set aside comes back now, not at the next command: Undo must see it.
     app.session.reclaim_rooms();
+    app.reads.cancel_stale_auto_cache(app.session.auto_cache_offs);
     // Each one's caller hears why; the notices say it once a kind, with a count.
     let mut cancelled: Vec<(String, usize)> = Vec::new();
     for asked in std::mem::take(&mut app.reads.cancelled) {
@@ -3835,6 +3841,18 @@ mod tests {
         landed(&mut app, 60);
         assert!(!app.session.auto_cache, "the earlier turn-on landed");
         assert!(app.session.project.maps[0].layers.iter().any(|l| !l.projected_cache().is_empty()), "the fill was left");
+        // Nor when an agent turned it off, which reaches the engine alone; one asked for since lands.
+        for (last, on) in [("cache.auto", false), ("cache.cancel", false), ("cache.auto", true)] {
+            app.run("cache.empty", Value::Null).unwrap();
+            app.run("cache.fill", Value::Null).unwrap();
+            app.run("cache.auto", json!({"on": true})).unwrap();
+            app.session.run(last, &json!({"on": false})).unwrap();
+            if on {
+                app.run("cache.auto", json!({"on": true})).unwrap();
+            }
+            landed(&mut app, 60);
+            assert_eq!(app.session.auto_cache, on, "{last}");
+        }
         app.run("map.activate", json!({"name": app.session.project.maps[0].name.clone()})).unwrap();
         // Turned off, by name or by the button's toggle, while another read runs: at once.
         for off in [json!({"on": false}), Value::Null] {
