@@ -85,20 +85,31 @@ pub use rustgis_tiles::shapes::MAX_PATTERNS;
 /// drawn in the image's average colour.
 const MAX_PATTERN_SHEET: u32 = 2048;
 
+/// The most memory all sheets take at once, with the images they were made from (a usual style's is
+/// a few KB). The tiles of a view aren't dropped for [`BUDGET`], so a style naming other large images
+/// for every tile is held here: the fills of tiles past it are drawn in the average colours.
+const MAX_PATTERN_BYTES: usize = if cfg!(target_arch = "wasm32") { 32 << 20 } else { 128 << 20 };
+
 /// How many levels past its own a tile's fills repeat images at. Further, a pixel of a tile grown to
 /// millions of them can't be told from the next in the numbers a shader has, and an image would
 /// show in blocks: its average colour is drawn.
 const MAX_PATTERN_OVERZOOM: u8 = 10;
 
 impl PatternSheet {
-    /// The sheet of `images`, shared by the meshes with the same ones; `None` with none.
+    /// The sheet of `images`, shared by the meshes with the same ones; `None` with none, or no
+    /// room for it ([`MAX_PATTERN_BYTES`]).
     fn of(images: &BTreeMap<String, Image>) -> Option<Arc<PatternSheet>> {
         if images.is_empty() {
             return None;
         }
         static MADE: Mutex<Vec<Weak<PatternSheet>>> = Mutex::new(Vec::new());
+        PatternSheet::among(&mut MADE.lock().unwrap_or_else(|e| e.into_inner()), images, MAX_PATTERN_BYTES)
+    }
+
+    /// The sheet of `images` in `made`, or a new one put there while they all stay within `most`
+    /// bytes.
+    fn among(made: &mut Vec<Weak<PatternSheet>>, images: &BTreeMap<String, Image>, most: usize) -> Option<Arc<PatternSheet>> {
         let same = |a: &Image, b: &Image| a.ratio == b.ratio && (Arc::ptr_eq(&a.pixmap, &b.pixmap) || a.pixmap == b.pixmap);
-        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         made.retain(|s| s.strong_count() > 0);
         let kept = made.iter().filter_map(Weak::upgrade).find(|s| {
             s.from.len() == images.len()
@@ -107,7 +118,11 @@ impl PatternSheet {
         if kept.is_some() {
             return kept;
         }
+        let held: usize = made.iter().filter_map(Weak::upgrade).map(|s| s.bytes()).sum();
         let sheet = Arc::new(PatternSheet::made(images)?);
+        if held.saturating_add(sheet.bytes()) > most {
+            return None;
+        }
         made.push(Arc::downgrade(&sheet));
         Some(sheet)
     }
@@ -800,6 +815,14 @@ mod tests {
         assert_eq!((full.images.len(), full.picture.width(), full.picture.height()), (64, 2048, 2048));
         assert_eq!(packed(65, 1.0).unwrap().images.len(), 64);
         assert!(packed(3, 0.0).is_none() && packed(3, f32::NAN).is_none());
+        // No more of them than there is room for; those gone make room again.
+        let named = |name: &str| BTreeMap::from([(name.to_owned(), image(256, 256))]);
+        let (mut made, room) = (Vec::new(), 2 * 2 * 256 * 256 * 4);
+        let (a, b) = (PatternSheet::among(&mut made, &named("a"), room), PatternSheet::among(&mut made, &named("b"), room));
+        assert!(a.is_some() && b.is_some() && PatternSheet::among(&mut made, &named("c"), room).is_none());
+        assert!(PatternSheet::among(&mut made, &named("a"), room).is_some(), "one there already");
+        drop(a);
+        assert!(PatternSheet::among(&mut made, &named("c"), room).is_some());
         // Counted once for the meshes that share it, and until the last of them goes.
         let mut size = Size::default();
         size.add(&filled);
