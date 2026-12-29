@@ -10,6 +10,7 @@
 //! draws them, but for what that ignores too (`line-gap-width`, `line-offset`,
 //! `fill-translate`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustgis_geom::Extent;
@@ -18,7 +19,7 @@ use crate::cache::Payload;
 use crate::draw::{Drawn, Frame, Label, Pass, draw_layers_outcome, tiles_in};
 use crate::mvt::{GeomKind, Tile};
 use crate::source::{Resolve, Resolved, Spec, resolve};
-use crate::sprite::{Load, Sprite};
+use crate::sprite::{Image, Load, Sprite};
 use crate::style::{FeatureCtx, LayerKind, LineCap, LineJoin, PATTERNS, Rgba, Source, StyleLayer};
 use crate::template;
 
@@ -221,14 +222,21 @@ pub type Pair<T> = [T; 2];
 /// How a shape is painted. Colours are straight RGBA, 0..1, their opacity applied.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
-    /// Polygons filled (even-odd) with `color`. A fill with the sprite's image `pattern` (to
-    /// be repeated at its own size in points) has its image's average colour for `color`.
-    Fill { color: Pair<[f32; 4]>, pattern: Option<String> },
+    /// Polygons filled (even-odd) with `color`. One filled with an image of the sprite has the
+    /// image's average colour for `color`, for where the image itself can't be drawn.
+    Fill { color: Pair<[f32; 4]>, pattern: Option<Pattern> },
     /// Lines, or a polygon's rings: `width` points wide, `dashes` (if any) in widths.
     Line { color: Pair<[f32; 4]>, width: Pair<f32>, cap: LineCap, join: LineJoin, dashes: Option<Vec<f32>>, rings: bool },
     /// Points as discs `radius` points across, outlined by a ring `stroke.1` points wide
     /// centred on their edge.
     Circle { color: Pair<[f32; 4]>, radius: Pair<f32>, stroke: Option<(Pair<[f32; 4]>, Pair<f32>)> },
+}
+
+/// An image of the sprite (in [`TileShapes::patterns`]) a fill repeats at its own size in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub name: String,
+    pub opacity: Pair<f32>,
 }
 
 fn rgba(c: Rgba, opacity: f32) -> [f32; 4] {
@@ -254,6 +262,8 @@ pub struct TileShapes {
     /// The ids of the style's sprites its pattern fills were made from, if it has any: other
     /// sprites read (one that failed read after all, say) change them.
     pub sheets: Option<Vec<String>>,
+    /// The images its pattern fills repeat, by name.
+    pub patterns: BTreeMap<String, Image>,
 }
 
 /// The average colour of a sprite's image (straight RGBA, 0..1).
@@ -287,8 +297,8 @@ pub fn shapes(style: &Resolved, source: &str, tile: &Tile, level: u8) -> TileSha
 fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dyn Fn() -> Load) -> TileShapes {
     // The sprite, loaded the first time a pattern needs it.
     let mut sheet: Option<Option<Arc<Sprite>>> = None;
-    // Each pattern's average colour, found once (a pass over its pixels).
-    let mut averages: std::collections::HashMap<String, Option<[f32; 4]>> = std::collections::HashMap::new();
+    // Each pattern's image and its average colour, found once (a pass over its pixels).
+    let mut found: BTreeMap<String, Option<([f32; 4], Image)>> = BTreeMap::new();
     let mut waiting = false;
     let (lo, hi) = (f32::from(level), f32::from(level) + 1.0);
     // The level's last zoom (the next level excluded): a step at the next level isn't blended
@@ -367,25 +377,16 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
                                 else {
                                     break 'p out;
                                 };
-                                let found = match averages.get(&name) {
-                                    Some(a) => *a,
-                                    None => {
-                                        let a = sprite.as_ref().and_then(|s| s.image(&name, None)).and_then(|img| average(&img.pixmap));
-                                        // Only once the sprite is here: until then it isn't known.
-                                        if sprite.is_some() {
-                                            averages.insert(name.clone(), a);
-                                        }
-                                        a
-                                    }
-                                };
-                                let Some(avg) = found else {
-                                    break 'p out;
-                                };
-                                color = [
-                                    [avg[0], avg[1], avg[2], avg[3] * oa.clamp(0.0, 1.0)],
-                                    [avg[0], avg[1], avg[2], avg[3] * ob.clamp(0.0, 1.0)],
-                                ];
-                                Some(name)
+                                // Until the sprite is here, what it has isn't known.
+                                let Some(sprite) = sprite else { break 'p out };
+                                if !found.contains_key(&name) {
+                                    let image = sprite.image(&name, None).and_then(|img| Some((average(&img.pixmap)?, img)));
+                                    found.insert(name.clone(), image);
+                                }
+                                let Some(Some((avg, _))) = found.get(&name) else { break 'p out };
+                                let opacity = [oa.clamp(0.0, 1.0), ob.clamp(0.0, 1.0)];
+                                color = opacity.map(|o| [avg[0], avg[1], avg[2], avg[3] * o]);
+                                Some(Pattern { name, opacity })
                             }
                             None => None,
                         };
@@ -452,7 +453,8 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
     }
     // (None could be read, or none yet: none.)
     let sheets = sheet.map(|s| s.map_or_else(Vec::new, |s| s.sheet_ids()));
-    TileShapes { runs, waiting, sheets }
+    let patterns = found.into_iter().filter_map(|(name, image)| Some((name, image?.1))).collect();
+    TileShapes { runs, waiting, sheets, patterns }
 }
 
 #[cfg(test)]
