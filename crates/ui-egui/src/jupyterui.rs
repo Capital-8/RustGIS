@@ -687,7 +687,7 @@ mod tests {
         let began = Instant::now();
         while rustix::process::test_kill_process(left).is_ok() {
             assert!(began.elapsed() < Duration::from_secs(10), "it is still there");
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50)); // test-wait: another process ends, which gives no signal here
         }
     }
 
