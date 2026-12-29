@@ -52616,6 +52616,15 @@ fn web_answers_say_what_they_leave_out() {
     };
     assert_eq!(losses("osm.download", area(json!([ring(0.0, true), ring(5.0, false)]))), [LossCode::DroppedRing]);
     assert_eq!(losses("osm.download", area(json!([ring(0.0, true)]))), []);
+    // Nor does one that adds no layer keep its notices: its error says what was left out.
+    let empty = |elements: Value| {
+        let p = json!({"bbox": [0, 0, 0.1, 0.1], "preset": "landuse", "answer": json!({"elements": elements}).to_string()});
+        world().run("osm.download", &p).unwrap_err()
+    };
+    assert!(empty(json!([])).ends_with("nothing found in the area"));
+    let open =
+        empty(json!([{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "forest"}, "members": [ring(5.0, false)]}]));
+    assert!(open.contains("nothing found in the area: "), "{open}");
 }
 
 /// An animation's frames say a layer drawn without its cast shadows once for the export, about

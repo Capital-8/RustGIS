@@ -162,13 +162,14 @@ fn basin(s: &mut Session, p: &Value) -> CmdResult {
         None => fetch(&nldi::basin_url(c))?,
     };
     let (fc, lost) = nldi::collection(&bytes)?;
-    let name = name(p, format!("NLDI basin {c}"));
-    let Some(id) = add(s, &fc, &name, Look::Basin)? else {
+    let layer = name(p, format!("NLDI basin {c}"));
+    let Some(id) = add(s, &fc, &layer, Look::Basin)? else {
         // Its notices would go with the failed command, so the error says why.
-        let why: String = lost.iter().map(|note| format!(": {}", note.text)).collect();
+        let why: Vec<&str> = lost.iter().map(|note| note.text.as_str()).collect();
+        let why = if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) };
         return Err(format!("the NLDI has no basin for COMID {c}{why}"));
     };
-    say_lost(s, &name, lost);
+    say_lost(s, &layer, lost);
     Ok(json!({"comid": c, "layer": id}))
 }
 

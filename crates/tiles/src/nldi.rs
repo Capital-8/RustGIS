@@ -141,7 +141,7 @@ fn shapes(features: &[Value], most: usize) -> (Vec<Value>, Vec<Note>) {
     let mut lost = Vec::new();
     if shaped < features.len() {
         let n = features.len() - shaped;
-        lost.push(Note::loss(LossCode::DroppedFeature, format!("{n} of the {} features have no shape and are left out", features.len())));
+        lost.push(Note::loss(LossCode::DroppedFeature, format!("{n} of {} feature(s) without a shape left out", features.len())));
     }
     if kept.len() < shaped {
         lost.push(Note::loss(
@@ -310,7 +310,7 @@ mod tests {
         let (kept, lost) = shapes(&[shape.clone(), bare.clone(), shape.clone(), shape.clone()], 2);
         assert_eq!(kept.len(), 2);
         assert_eq!(lost.iter().map(|n| n.loss).collect::<Vec<_>>(), [Some(LossCode::DroppedFeature), Some(LossCode::DroppedOverLimit)]);
-        assert!(lost[0].text.starts_with("1 of the 4") && lost[1].text.contains("3 features"), "{lost:?}");
+        assert!(lost[0].text.starts_with("1 of 4") && lost[1].text.contains("3 features"), "{lost:?}");
         let answer = |features: Value| serde_json::to_vec(&json!({"type": "FeatureCollection", "features": features})).unwrap();
         assert!(collection(&answer(json!([shape, shape]))).unwrap().1.is_empty());
         assert_eq!(collection(&answer(json!([shape, bare]))).unwrap().1.len(), 1);
