@@ -7263,7 +7263,7 @@ mod tests {
             labels: l.labels.clone(),
             transparency: 0.0,
             stroke_repairs: Default::default(),
-            levels_unread: 0,
+            levels_unread: Default::default(),
         };
         serde_json::to_string(&[item]).unwrap()
     }
