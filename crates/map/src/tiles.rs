@@ -316,12 +316,13 @@ fn lenient_legends<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<rustgis
             Vec::new()
         }
     };
-    // Each read field by field: a scale of no number is counted and open-ended, not the legend's loss.
+    // Each read field by field: a scale of no positive number is counted and open-ended (as
+    // `checked_legends` makes it), not the legend's loss.
     let legend = |v: serde_json::Value| {
         let url = v.get("url")?.as_str()?.to_string();
         let scale = |k: &str| {
             let given = v.get(k)?;
-            crate::fills::kept_or_unread(!given.is_null(), given.as_f64())
+            crate::fills::kept_or_unread(!given.is_null(), given.as_f64().filter(|s| s.is_finite() && *s > 0.0))
         };
         Some(rustgis_data::ogc::Legend { url, min_scale: scale("minScale"), max_scale: scale("maxScale") })
     };
