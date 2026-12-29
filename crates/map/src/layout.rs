@@ -1600,10 +1600,10 @@ impl Layout {
 /// What [`Layout::clamp`] changed in a layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayoutRepairs {
-    /// Elements kept with a value brought into range, a new id, a reference cleared, or a unit
-    /// label's line breaks replaced.
+    /// Elements kept with a value brought into range, a new id, a reference or a grid's coordinate
+    /// system cleared, or a unit label's line breaks replaced.
     pub elements_adjusted: usize,
-    /// Elements with a name, text, polygon or curve points, section lines, extent indicators,
+    /// Elements with a name, title, text, polygon or curve points, section lines, extent indicators,
     /// legend exclusions, scale bar unit labels or legend labels cut to their limits, or map frame grids
     /// past the fourth left undrawn (the same element may count as adjusted too).
     pub elements_cut: usize,
