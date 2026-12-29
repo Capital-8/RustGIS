@@ -85,8 +85,8 @@ impl Reads {
     pub(crate) fn cancel_fill(&mut self) {
         self.cancel_where(|a| matches!(a.command, "cache.fill" | "cache.auto") && a.relay.is_none());
     }
-    /// Auto Cache turned on, under way or waiting, when it was turned off since (`offs` times in
-    /// all), whether here or by an agent, a plugin or a script.
+    /// Auto Cache turned on, under way or waiting, that was asked before it was last turned off,
+    /// here or by an agent, a plugin or a script (`offs`: how often it has been turned off now).
     fn cancel_stale_auto_cache(&mut self, offs: u64) {
         self.cancel_where(|a| a.command == "cache.auto" && a.auto_cache_offs != offs);
     }
@@ -3842,16 +3842,16 @@ mod tests {
         assert!(!app.session.auto_cache, "the earlier turn-on landed");
         assert!(app.session.project.maps[0].layers.iter().any(|l| !l.projected_cache().is_empty()), "the fill was left");
         // Nor when an agent turned it off, which reaches the engine alone; one asked for since lands.
-        for (last, on) in [("cache.auto", false), ("cache.cancel", false), ("cache.auto", true)] {
+        for (last, again) in [("cache.auto", false), ("cache.cancel", false), ("cache.auto", true)] {
             app.run("cache.empty", Value::Null).unwrap();
             app.run("cache.fill", Value::Null).unwrap();
             app.run("cache.auto", json!({"on": true})).unwrap();
             app.session.run(last, &json!({"on": false})).unwrap();
-            if on {
+            if again {
                 app.run("cache.auto", json!({"on": true})).unwrap();
             }
             landed(&mut app, 60);
-            assert_eq!(app.session.auto_cache, on, "{last}");
+            assert_eq!(app.session.auto_cache, again, "{last}");
         }
         app.run("map.activate", json!({"name": app.session.project.maps[0].name.clone()})).unwrap();
         // Turned off, by name or by the button's toggle, while another read runs: at once.
