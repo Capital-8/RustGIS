@@ -129,13 +129,23 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body
         .map_err(|e| rustgis_data::diagnostics::message_with_address(url, &e.to_string()))
 }
 
+fn whole(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A program as the user named it, to run from any folder.
+fn named(program: PathBuf) -> Result<PathBuf, String> {
+    if program.components().count() > 1 { whole(&program) } else { Ok(program) }
+}
+
 /// uv: the one [`UV_ENV`] names, else the one downloaded before, else a fresh download.
-/// `progress` hears what's happening.
+/// `progress` hears what's happening. A path relative to this process's folder is given whole, as
+/// uv may be run in another; a bare name is looked up on the `PATH`.
 pub fn uv(progress: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os(UV_ENV).filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(p));
+        return named(PathBuf::from(p));
     }
-    let dir = plugins_dir()?.join("tools").join(format!("uv-{UV_VERSION}"));
+    let dir = whole(&plugins_dir()?)?.join("tools").join(format!("uv-{UV_VERSION}"));
     let exe = dir.join(if cfg!(windows) { "uv.exe" } else { "uv" });
     if exe.is_file() {
         return Ok(exe);
@@ -202,7 +212,7 @@ pub fn uv(progress: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
 /// Where RustGIS's uv keeps the Pythons it installs and its downloads, as the environment variables
 /// that say so.
 pub fn uv_folders() -> Result<[(&'static str, PathBuf); 2], String> {
-    Ok(folders_in(&plugins_dir()?.join("tools")))
+    Ok(folders_in(&whole(&plugins_dir()?)?.join("tools")))
 }
 
 fn folders_in(tools: &Path) -> [(&'static str, PathBuf); 2] {
@@ -420,6 +430,16 @@ mod tests {
 
     /// Cancel stops a uv that reports nothing, as during a long download, one that closed its
     /// report, and what it started (#2008).
+    /// A uv named by a path from this process's folder runs from any other; a bare name is left to
+    /// the `PATH`.
+    #[test]
+    fn a_relative_uv_is_given_whole() {
+        assert_eq!(named("uv".into()), Ok(PathBuf::from("uv")));
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(named(Path::new("bin").join("uv")), Ok(here.join("bin").join("uv")));
+        assert_eq!(named(here.join("uv")), Ok(here.join("uv")));
+    }
+
     #[test]
     fn cancel_stops_a_silent_uv_and_what_it_started() {
         // Runs `script` as uv, with Cancel pressed once it wrote the file `started`: how it ended.

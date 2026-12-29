@@ -188,6 +188,14 @@ impl Relay {
         if let Some(port) = *lock(&shared.http_port) {
             return Ok(port);
         }
+        // One just stopped frees its port at its next look, [`STOP_POLL`] away, or once it has
+        // turned away a caller that doesn't read, a second at most.
+        if let Some(ending) = lock(&shared.http_thread).take() {
+            let began = Instant::now();
+            while !ending.is_finished() && began.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(addr).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -203,7 +211,7 @@ impl Relay {
         let in_flight = Arc::new(AtomicUsize::new(0));
         // Set first: the listener runs while the port is its own.
         *lock(&shared.http_port) = Some(port);
-        std::thread::Builder::new()
+        let listening = std::thread::Builder::new()
             .name("rustgis-mcp-http".into())
             .spawn(move || {
                 while !shared.stopped.load(SeqCst) && *lock(&shared.http_port) == Some(port) {
@@ -253,6 +261,7 @@ impl Relay {
                 *lock(&self.owner.shared.http_port) = None;
                 format!("MCP over HTTP could not start: {e}")
             })?;
+        *lock(&self.owner.shared.http_thread) = Some(listening);
         self.publish_again();
         Ok(port)
     }
@@ -582,6 +591,11 @@ mod tests {
         assert!(TcpStream::connect(("127.0.0.1", relay.port())).is_ok(), "the relay runs");
         let again = relay.serve_http_with(0, "a".repeat(32)).unwrap();
         assert!(TcpStream::connect(("127.0.0.1", again)).is_ok());
+        // On the port it just had, asked for at once.
+        for _ in 0..5 {
+            relay.stop_http();
+            assert_eq!(relay.serve_http_with(again, "a".repeat(32)), Ok(again));
+        }
         relay.stop();
     }
 
