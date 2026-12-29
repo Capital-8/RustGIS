@@ -52596,6 +52596,14 @@ fn web_answers_say_what_they_leave_out() {
     let sites = |features: Value| json!({"comid": 1, "source": "wqp", "answer": json!({"type": "FeatureCollection", "features": features}).to_string()});
     assert_eq!(losses("nldi.navigate", sites(json!([shape, bare]))), [LossCode::DroppedFeature]);
     assert_eq!(losses("nldi.navigate", sites(json!([shape]))), []);
+    // A failed command takes its notices back, so its error says what was lost.
+    let basin = |features: Value| {
+        let answer = json!({"type": "FeatureCollection", "features": features}).to_string();
+        world().run("nldi.basin", &json!({"comid": 1, "answer": answer})).unwrap_err()
+    };
+    assert_eq!(basin(json!([])), "the NLDI has no basin for COMID 1");
+    let lost = basin(json!([bare]));
+    assert!(lost.starts_with("the NLDI has no basin for COMID 1: ") && lost.contains("1 feature"), "{lost}");
 
     let ring = |x: f64, closed: bool| {
         let points = [[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 1.0], [x, 0.0]];
