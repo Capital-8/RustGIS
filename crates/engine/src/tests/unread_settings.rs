@@ -64,6 +64,6 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         let losses = said(&project);
         assert_eq!(!losses.is_empty(), lost, "{key} {given}: {losses:?}");
         let what = "1 tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range";
-        assert!(losses.iter().all(|(_, text)| text.contains(what)), "{losses:?}");
+        assert!(losses.iter().all(|(code, text)| *code == LossCode::ChangedRepaired && text.contains(what)), "{losses:?}");
     }
 }
