@@ -645,6 +645,7 @@ impl CubeSearch {
             }
             SearchHow::Api(first) => {
                 let items = stac::pages::pages_blocking(first.clone(), self.max_items, MAX_CUBE_PAGES, move |url| {
+                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
                     crate::render::rustgis_tiles::cache::download_blocking(&crate::service_logins::fetch_url(anonymous, url))
                 })?;
                 Ok((items, 0))
@@ -1134,13 +1135,7 @@ fn cube_plan(s: &mut Session, p: &Value) -> Result<CubePlan, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     let plan = cube_plan(s, p)?;
-    let found = plan.search.items_blocking();
-    let built = plan.built(found, &mut |why| s.warn(why), &region_finder(None, probe_bucket))?;
-    let (cube, notes) = read_waiting(BuildSteps { built, made: None }, &uncancelled())?;
-    for note in notes {
-        s.notify(note, false);
-    }
-    Ok(cube)
+    plan.build_waiting(&mut |text, warning| if warning { s.warn(text) } else { s.notify(text, false) })
 }
 
 /// A cube built, and what its build says: each notice's text and whether it is a warning.
@@ -1175,6 +1170,20 @@ pub(crate) fn stac_cube_asked(s: &mut Session, p: &Value) -> Result<CubePlan, St
 }
 
 impl CubePlan {
+    /// The cube, its search and first headers waited for here, the run's Cancel looked at between
+    /// its documents: what it says given to `say`, a warning or not.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn build_waiting(self, say: &mut dyn FnMut(String, bool)) -> Result<StacCube, String> {
+        let found = self.search.items_blocking();
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let built = self.built(found, &mut |why| say(why, true), &region_finder(None, probe_bucket))?;
+        let (cube, notes) = read_waiting(BuildSteps { built, made: None }, &uncancelled())?;
+        for note in notes {
+            say(note, false);
+        }
+        Ok(cube)
+    }
+
     /// The cube built with callbacks: its search, then its first headers, each asked for within
     /// the request context this is called in; `done` given the cube, its notices to say put in
     /// `said` as they are found, so a build that fails or is cancelled after keeps them (#4465).
@@ -1870,6 +1879,7 @@ trait ReadSteps: Send {
 fn read_waiting<T: ReadSteps>(mut steps: T, stop: &std::sync::atomic::AtomicBool) -> Result<T::Out, String> {
     let mut reads = Waiting { stop };
     for k in 0..steps.count() {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         match steps.step(k, &mut reads) {
             Ok(()) => {}
             Err(Miss::Failed(e)) => return Err(e),
