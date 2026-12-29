@@ -52624,7 +52624,7 @@ fn web_answers_say_what_they_leave_out() {
     assert!(empty(json!([])).ends_with("nothing found in the area"));
     let open =
         empty(json!([{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "forest"}, "members": [ring(5.0, false)]}]));
-    assert!(open.contains("nothing found in the area: "), "{open}");
+    assert!(open.contains("nothing found in the area: 1 ways or relations without a whole geometry"), "{open}");
 }
 
 /// An animation's frames say a layer drawn without its cast shadows once for the export, about

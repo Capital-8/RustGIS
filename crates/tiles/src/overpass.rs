@@ -303,13 +303,11 @@ struct Parts {
 /// inner ring in the outer one holding it; and what of it was left out. It joins at most `most`
 /// members.
 fn multipolygon(members: Option<&Value>, most: usize) -> Option<(Vec<Vec<Ring>>, Parts)> {
-    let members = members?.as_array()?;
-    let mut lost = Parts { members: members.len().saturating_sub(most), ..Parts::default() };
+    // Only ways make rings: a node (a label, a centre) is no part of the area.
+    let ways = || members.and_then(Value::as_array).into_iter().flatten().filter(|m| m.get("type").and_then(Value::as_str) == Some("way"));
+    let mut lost = Parts { members: ways().count().saturating_sub(most), ..Parts::default() };
     let (mut outer, mut inner): (Vec<Ring>, Vec<Ring>) = (Vec::new(), Vec::new());
-    for m in members.iter().take(most) {
-        if m.get("type").and_then(Value::as_str) != Some("way") {
-            continue;
-        }
+    for m in ways().take(most) {
         let pts = coords(m.get("geometry"));
         if pts.len() < 2 {
             continue;
@@ -536,6 +534,9 @@ mod tests {
         let (polys, lost) = multipolygon(Some(&members), 3).unwrap();
         assert_eq!((polys.len(), lost), (1, Parts { stray: 0, open: 1, members: 1 }));
         assert_eq!(multipolygon(Some(&json!([outer, hole])), 3).unwrap().1, Parts::default());
+        // Nodes among the members are no part of the area: they don't count towards the most.
+        let node = json!({"type": "node", "role": "label"});
+        assert_eq!(multipolygon(Some(&json!([node, node, outer, hole, node])), 2).unwrap().1, Parts::default());
         let rel = json!({"elements": [{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "x"}, "members": [outer, open]}]});
         let r = parse(rel.to_string().as_bytes()).unwrap();
         assert_eq!(r.notes.iter().map(|n| n.loss).collect::<Vec<_>>(), [Some(LossCode::DroppedRing)]);
