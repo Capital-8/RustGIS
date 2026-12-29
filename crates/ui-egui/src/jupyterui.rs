@@ -35,8 +35,8 @@ pub struct Jupyter {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Whether the browser was sent to it.
     opened: bool,
-    /// Whether agents were let in before it started, which is put back when it ends.
-    before: Option<bool>,
+    /// Who was let in before it started, which is put back when it ends.
+    before: crate::connectui::Before,
 }
 
 struct Shared {
@@ -120,6 +120,8 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
     let settings = rustgis_engine::plugins::store::dir()
         .ok_or_else(|| crate::tl!("There is no folder for JupyterLab's settings").to_string())?
         .join("jupyter");
+    // Absolute: JupyterLab starts in the notebooks' folder.
+    let settings = std::path::absolute(&settings).map_err(|e| format!("{}: {e}", settings.display()))?;
     let folder = notebooks_folder()?;
     let key = rustgis_assistant::relay::http_token()?;
     let said = if program.is_some() {
@@ -131,7 +133,7 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         .to_string()
     };
     // Programs are let in last, and not left so when it can't start.
-    let before = app.connect.on;
+    let before = crate::connectui::who_is_in(app);
     let started = crate::connectui::let_in_for_now(app).and_then(|port| {
         let env = vec![("RUSTGIS_MCP_URL", format!("http://127.0.0.1:{port}/mcp")), (KEY_ENV, key)];
         let page = page_of(&folder);
@@ -234,9 +236,9 @@ fn config_path(folder: &Path) -> Result<std::ffi::OsString, String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     for name in SETTINGS_NAMES {
         let path = folder.join(name);
-        // Only when it isn't there: another copy of the app may be reading it.
+        // Whole or not at all: another copy of the app may be starting a JupyterLab that reads it.
         if std::fs::read(&path).ok().as_deref() != Some(SETTINGS.as_bytes()) {
-            std::fs::write(&path, SETTINGS).map_err(|e| format!("{}: {e}", path.display()))?;
+            rustgis_engine::data::io::write_atomic(&path, SETTINGS.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     let theirs = std::env::var_os("JUPYTER_CONFIG_PATH").filter(|p| !p.is_empty());
@@ -270,7 +272,7 @@ impl Jupyter {
                 repaint();
             })
             .map_err(|e| crate::i18n::fmt("The system refused a thread for JupyterLab ({error})", &[("error", &e.to_string())]))?;
-        Ok(Jupyter { shared, worker: Some(worker), opened: false, before: None })
+        Ok(Jupyter { shared, worker: Some(worker), opened: false, before: Default::default() })
     }
 }
 
@@ -366,7 +368,11 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
             }
             std::thread::sleep(LOOK); // The log's last lines.
             let lines: Vec<String> = log.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-            return Err(if lines.is_empty() { status.to_string() } else { lines.join("\n") });
+            return Err(if lines.is_empty() {
+                status.to_string()
+            } else {
+                crate::i18n::fmt("{lines}\n(the end of its log)", &[("lines", &lines.join("\n"))])
+            });
         }
         if let Some(guarded) = if running { None } else { guarded(port, token) } {
             running = true;
@@ -595,7 +601,7 @@ mod tests {
             *lock(&theirs.state) = State::Ended(ended.err());
         });
         let began = Instant::now();
-        drop(Jupyter { shared: shared.clone(), worker: Some(worker.unwrap()), opened: false, before: None });
+        drop(Jupyter { shared: shared.clone(), worker: Some(worker.unwrap()), opened: false, before: Default::default() });
         assert!(began.elapsed() < STOPS_WITHIN);
         go.send(()).unwrap();
         while matches!(*lock(&shared.state), State::Starting(_)) {
@@ -625,26 +631,39 @@ mod tests {
     /// Agents let in for its notebooks are out again once it ends, unless they were in before.
     #[test]
     fn agents_are_let_in_only_while_it_runs() {
-        for before in [Some(false), Some(true)] {
+        use crate::connectui::Before;
+        for (on, relay) in [(false, false), (false, true), (true, true)] {
             let mut app = RustGisApp::with_sample();
             app.services.load_pref = None;
-            app.connect.on = before;
-            app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
+            app.connect.on = Some(on);
+            if relay {
+                app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
+            }
+            let before = crate::connectui::who_is_in(&app);
+            assert_eq!(before, Before { on: Some(on), relay });
+            if !relay {
+                app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
+            }
+            // As `let_in_for_now` leaves it, on a port of its own.
             app.connect.on = Some(true);
+            let level = crate::connectui::relay_access(&app);
+            assert_ne!(level, rustgis_assistant::AssistantAccess::Ask);
+            app.relay.as_ref().unwrap().set_connected_access(level);
             let mut j = started("fail");
             j.before = before;
             app.jupyter = Some(j);
             until(app.jupyter.as_ref().unwrap(), |s| matches!(s, State::Ended(_)));
             poll(&mut app);
-            assert!(app.jupyter.is_none() && app.connect.on == before);
-            let ask = crate::connectui::relay_access(&app) == rustgis_assistant::AssistantAccess::Ask;
-            assert_eq!(ask, before == Some(false));
+            assert!(app.jupyter.is_none());
+            assert_eq!((app.connect.on, app.relay.is_some()), (Some(on), relay));
+            let stored = app.relay.as_ref().and_then(|r| r.connected_access());
+            assert_eq!(stored, relay.then_some(if on { level } else { rustgis_assistant::AssistantAccess::Ask }));
         }
         // Agents turned off while it ran stay off, whoever was in before.
         let mut app = RustGisApp::with_sample();
         app.services.load_pref = None;
         app.connect.on = Some(false);
-        crate::connectui::let_in_as(&mut app, Some(true));
+        crate::connectui::let_in_as(&mut app, Before { on: Some(true), relay: true });
         assert_eq!(app.connect.on, Some(false));
     }
 

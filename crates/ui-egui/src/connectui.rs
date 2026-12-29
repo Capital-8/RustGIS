@@ -486,15 +486,33 @@ pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
     })
 }
 
-/// Puts back who was let in before [`let_in_for_now`], unless the user let agents in for good, or
-/// turned them off, since.
-pub(crate) fn let_in_as(app: &mut RustGisApp, before: Option<bool>) {
+/// Whether agents were in, and whether the relay ran, before [`let_in_for_now`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Before {
+    pub on: Option<bool>,
+    pub relay: bool,
+}
+
+pub(crate) fn who_is_in(app: &RustGisApp) -> Before {
+    Before { on: app.connect.on, relay: app.relay.is_some() }
+}
+
+/// Puts back who was let in before [`let_in_for_now`], and stops the relay it started, unless the
+/// user let agents in for good, or turned them off, since.
+pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
     let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
-    if !kept && app.connect.on == Some(true) && before != Some(true) {
-        app.connect.on = before;
-        if let Some(relay) = &app.relay {
-            relay.set_connected_access(relay_access(app));
-        }
+    if kept || app.connect.on != Some(true) || before.on == Some(true) {
+        return;
+    }
+    app.connect.on = before.on;
+    if let Some(relay) = &app.relay {
+        relay.set_connected_access(relay_access(app));
+    }
+    if !before.relay
+        && app.relay.is_some()
+        && let Err(e) = app.run("ui.mcpRelay", json!({"stop": true}))
+    {
+        app.session.notify(e, true);
     }
 }
 

@@ -912,6 +912,11 @@ impl Relay {
         *lock(&self.owner.shared.connected_access) = Some(level);
     }
 
+    /// What [`Relay::set_connected_access`] set.
+    pub fn connected_access(&self) -> Option<AssistantAccess> {
+        *lock(&self.owner.shared.connected_access)
+    }
+
     /// Requests using the desktop relay's token, excluding requests shown in agent windows.
     pub fn connected_approvals(&self) -> Vec<Approval> {
         self.owner.shared.approvals_for(&self.owner.shared.token)
