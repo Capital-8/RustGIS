@@ -107,6 +107,14 @@ fn add(s: &mut Session, fc: &Value, name: &str, look: Look) -> Result<Option<u32
     Ok(Some(id))
 }
 
+/// Says what of the layer `name`'s answer was left out.
+fn say_lost(s: &mut Session, name: &str, lost: Vec<rustgis_data::loss::Note>) {
+    for mut note in lost {
+        note.text = format!("{name}: {}", note.text);
+        s.say(note);
+    }
+}
+
 fn flowline(s: &mut Session, p: &Value) -> CmdResult {
     let (lon, lat) = point(p)?;
     let direction = nldi::direction(ps(p, "direction").unwrap_or("none"))?;
@@ -134,6 +142,7 @@ fn flowline(s: &mut Session, p: &Value) -> CmdResult {
     let label = trace.comid.map(|c| format!("NLDI flowline {c}")).unwrap_or_else(|| "NLDI flowline".into());
     let base = name(p, label);
     let line = add(s, &trace.flowline, &base, Look::Flowline)?;
+    say_lost(s, &base, trace.lost);
     let drop = match &trace.raindrop {
         Some(r) => add(s, r, &format!("{base} raindrop path"), Look::Raindrop)?,
         None => None,
@@ -153,9 +162,10 @@ fn basin(s: &mut Session, p: &Value) -> CmdResult {
         Some(a) => a.as_bytes().to_vec(),
         None => fetch(&nldi::basin_url(c))?,
     };
-    let fc = nldi::collection(&bytes)?;
-    let id =
-        add(s, &fc, &name(p, format!("NLDI basin {c}")), Look::Basin)?.ok_or_else(|| format!("the NLDI has no basin for COMID {c}"))?;
+    let (fc, lost) = nldi::collection(&bytes)?;
+    let name = name(p, format!("NLDI basin {c}"));
+    let id = add(s, &fc, &name, Look::Basin)?.ok_or_else(|| format!("the NLDI has no basin for COMID {c}"))?;
+    say_lost(s, &name, lost);
     Ok(json!({"comid": c, "layer": id}))
 }
 
@@ -181,11 +191,13 @@ fn navigate(s: &mut Session, p: &Value) -> CmdResult {
         Some(a) => a.as_bytes().to_vec(),
         None => fetch(&nldi::navigation_url(c, mode, &source, distance)?)?,
     };
-    let fc = nldi::collection(&bytes)?;
+    let (fc, lost) = nldi::collection(&bytes)?;
     let n = fc["features"].as_array().map_or(0, Vec::len);
     let look = if source == "flowlines" { Look::Navigation } else { Look::Sites };
     let label = format!("NLDI {} {source} ({distance} km)", nldi::mode_label(mode).to_lowercase());
-    let id = add(s, &fc, &name(p, label), look)?;
+    let name = name(p, label);
+    let id = add(s, &fc, &name, look)?;
+    say_lost(s, &name, lost);
     if id.is_none() {
         s.notify(format!("the NLDI found no {source} {} within {distance} km of COMID {c}", nldi::mode_label(mode).to_lowercase()), false);
     }

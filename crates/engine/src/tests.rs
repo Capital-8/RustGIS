@@ -52581,6 +52581,35 @@ fn lists_past_their_limit_are_refused_or_said() {
     assert_eq!(said(&s, mark, "Import Bookmarks"), ["Import Bookmarks: 1 bookmark(s) past the map's 10000 left out"]);
 }
 
+/// What a downloaded answer leaves out is said with its code, and a whole one says nothing (#2008).
+#[test]
+fn web_answers_say_what_they_leave_out() {
+    use rustgis_data::loss::LossCode;
+    let losses = |command: &str, p: Value| {
+        let mut s = world();
+        let from = s.notices.len();
+        s.run(command, &p).unwrap();
+        s.notices[from..].iter().filter_map(|n| n.loss()).collect::<Vec<_>>()
+    };
+    let shape = json!({"type": "Feature", "geometry": {"type": "Point", "coordinates": [0, 0]}, "properties": {}});
+    let bare = json!({"type": "Feature", "geometry": null, "properties": {}});
+    let sites = |features: Value| json!({"comid": 1, "source": "wqp", "answer": json!({"type": "FeatureCollection", "features": features}).to_string()});
+    assert_eq!(losses("nldi.navigate", sites(json!([shape, bare]))), [LossCode::DroppedFeature]);
+    assert_eq!(losses("nldi.navigate", sites(json!([shape]))), []);
+
+    let ring = |x: f64, closed: bool| {
+        let points = [[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 1.0], [x, 0.0]];
+        let points: Vec<_> = points.iter().take(if closed { 4 } else { 3 }).map(|[x, y]| json!({"lon": x, "lat": y})).collect();
+        json!({"type": "way", "role": "outer", "geometry": points})
+    };
+    let area = |members: Value| {
+        let relation = json!({"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "forest"}, "members": members});
+        json!({"bbox": [0, 0, 0.1, 0.1], "preset": "landuse", "answer": json!({"elements": [relation]}).to_string()})
+    };
+    assert_eq!(losses("osm.download", area(json!([ring(0.0, true), ring(5.0, false)]))), [LossCode::DroppedRing]);
+    assert_eq!(losses("osm.download", area(json!([ring(0.0, true)]))), []);
+}
+
 /// An animation's frames say a layer drawn without its cast shadows once for the export, about
 /// the export, not once a frame.
 #[test]

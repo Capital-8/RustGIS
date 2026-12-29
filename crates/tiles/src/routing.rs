@@ -5,6 +5,7 @@
 //! Answers are asked for in OSRM's form, whose steps carry a maneuver (its type and direction),
 //! an instruction, the street, and spoken announcements.
 
+use rustgis_data::loss::{LossCode, Note};
 use rustgis_geom::{Coord, wgs84_step_m};
 use serde_json::{Value, json};
 
@@ -105,6 +106,8 @@ pub struct Route {
     pub steps: Vec<Step>,
     /// How far along the line each stop and the destination are, in metres.
     pub stops_m: Vec<f64>,
+    /// What of the route was left out, past what one holds.
+    pub lost: Vec<Note>,
 }
 
 /// One step: a maneuver, then the stretch to the next.
@@ -190,7 +193,7 @@ impl Router {
             return Err(v.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| code.to_string()));
         }
         let routes = v.get("routes").and_then(Value::as_array).ok_or("the routing server's answer has no routes")?;
-        let out: Vec<Route> = routes.iter().take(4).filter_map(route).collect();
+        let out: Vec<Route> = routes.iter().take(4).filter_map(|r| route(r, MAX_STEPS, MAX_LINE)).collect();
         if out.is_empty() {
             return Err("no route was found between these places".into());
         }
@@ -208,12 +211,14 @@ pub fn explain(error: &str) -> String {
     }
 }
 
-fn route(r: &Value) -> Option<Route> {
+/// The route `r`, of at most `most_steps` steps and `most_points` points on its line.
+fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
     let mut line: Vec<Coord> = Vec::new();
     let mut along: Vec<f64> = Vec::new();
     let mut steps = Vec::new();
     let mut stops_m = Vec::new();
     let mut summary: Vec<String> = Vec::new();
+    let (mut steps_left, mut points_left) = (0usize, 0usize);
     for leg in r.get("legs")?.as_array()? {
         if let Some(s) = leg.get("summary").and_then(Value::as_str).filter(|s| !s.is_empty())
             && !summary.iter().any(|x| x == s)
@@ -221,8 +226,9 @@ fn route(r: &Value) -> Option<Route> {
             summary.push(s.chars().take(200).collect());
         }
         for s in leg.get("steps").and_then(Value::as_array).into_iter().flatten() {
-            if steps.len() >= MAX_STEPS {
-                break;
+            if steps.len() >= most_steps {
+                steps_left += 1;
+                continue;
             }
             let pts = s
                 .get("geometry")
@@ -231,7 +237,11 @@ fn route(r: &Value) -> Option<Route> {
                 .unwrap_or_default();
             let at_m = along.last().copied().unwrap_or(0.0);
             for p in pts {
-                if !valid(p.x, p.y) || line.len() >= MAX_LINE {
+                if !valid(p.x, p.y) {
+                    continue;
+                }
+                if line.len() >= most_points {
+                    points_left += 1;
                     continue;
                 }
                 match line.last() {
@@ -296,7 +306,17 @@ fn route(r: &Value) -> Option<Route> {
     if line.len() < 2 {
         return None;
     }
+    let mut lost = Vec::new();
+    if steps_left > 0 {
+        let text = format!("the route holds its first {most_steps} steps: the last {steps_left} are left out, with the line they follow");
+        lost.push(Note::loss(LossCode::DroppedOverLimit, text));
+    }
+    if points_left > 0 {
+        let text = format!("the route's line holds its first {most_points} points: the last {points_left} are left out");
+        lost.push(Note::loss(LossCode::DroppedOverLimit, text));
+    }
     Some(Route {
+        lost,
         distance_m: Some(num(r.get("distance"))).filter(|d| *d > 0.0).unwrap_or_else(|| along.last().copied().unwrap_or(0.0)),
         duration_s: num(r.get("duration")),
         summary: summary.join(" · "),
@@ -528,6 +548,20 @@ mod tests {
 
     /// Distances along a route are on the WGS 84 ellipsoid, as the Measure tool's are, and so is
     /// the route's length when the server doesn't give one.
+    /// A route past what one holds says what it leaves out; a whole one loses nothing (#2008).
+    #[test]
+    fn a_route_cut_short_says_so() {
+        let v: Value = serde_json::from_str(ANSWER).unwrap();
+        let r = &v["routes"][0];
+        let whole = route(r, MAX_STEPS, MAX_LINE).unwrap();
+        assert!(whole.lost.is_empty() && whole.steps.len() > 1 && whole.line.len() > 2);
+        let cut = route(r, 1, MAX_LINE).unwrap();
+        assert_eq!((cut.steps.len(), cut.lost.len(), cut.lost[0].loss), (1, 1, Some(LossCode::DroppedOverLimit)));
+        assert!(cut.lost[0].text.contains(&format!("the last {} are left out", whole.steps.len() - 1)), "{:?}", cut.lost);
+        let cut = route(r, MAX_STEPS, 2).unwrap();
+        assert_eq!((cut.line.len(), cut.lost.len()), (2, 1));
+    }
+
     #[test]
     fn a_route_without_a_distance_measures_its_line_on_the_ellipsoid() {
         let r = Router::new(None).unwrap();

@@ -3,6 +3,7 @@
 //! areas, and multipolygon and boundary relations assembled from their members). Requests are
 //! built and answers read here; the fetching is the caller's.
 
+use rustgis_data::loss::{LossCode, Note};
 use serde_json::{Map, Value, json};
 
 /// The public Overpass server, the default.
@@ -152,7 +153,7 @@ pub struct Answer {
     pub points: Value,
     pub lines: Value,
     pub polygons: Value,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 type Ring = Vec<[f64; 2]>;
@@ -183,7 +184,8 @@ pub fn parse(bytes: &[u8]) -> Result<Answer, String> {
     let mut points = Vec::new();
     let mut lines = Vec::new();
     let mut polygons = Vec::new();
-    let (mut other_relations, mut broken, mut stray_inner) = (0usize, 0usize, 0usize);
+    let (mut other_relations, mut broken) = (0usize, 0usize);
+    let mut parts = Parts::default();
     for el in elements.iter().take(MAX_ELEMENTS) {
         let tags: Vec<(String, String)> = el
             .get("tags")
@@ -220,9 +222,11 @@ pub fn parse(bytes: &[u8]) -> Result<Answer, String> {
                     other_relations += 1;
                     continue;
                 }
-                match multipolygon(el.get("members")) {
-                    Some((polys, stray)) if !polys.is_empty() => {
-                        stray_inner += stray;
+                match multipolygon(el.get("members"), MAX_MEMBERS) {
+                    Some((polys, lost)) if !polys.is_empty() => {
+                        parts.stray += lost.stray;
+                        parts.open += lost.open;
+                        parts.members += lost.members;
                         polygons.push(("relation", id, tags, json!({"type": "MultiPolygon", "coordinates": polys})))
                     }
                     _ => broken += 1,
@@ -233,19 +237,31 @@ pub fn parse(bytes: &[u8]) -> Result<Answer, String> {
     }
     let mut notes = Vec::new();
     if elements.len() >= MAX_ELEMENTS {
-        notes.push(format!("the answer stopped at {MAX_ELEMENTS} elements: zoom in for the rest"));
+        let text = format!("the answer stopped at {MAX_ELEMENTS} elements: zoom in for the rest");
+        notes.push(Note::loss(LossCode::DroppedOverLimit, text));
     }
     if let Some(r) = remark {
-        notes.push(format!("the Overpass server: {r}"));
+        notes.push(Note::from(format!("the Overpass server: {r}")));
     }
     if other_relations > 0 {
-        notes.push(format!("{other_relations} relations other than multipolygons and boundaries (routes and such) were left out"));
+        let text = format!("{other_relations} relations other than multipolygons and boundaries (routes and such) were left out");
+        notes.push(Note::loss(LossCode::DroppedFeature, text));
     }
     if broken > 0 {
-        notes.push(format!("{broken} ways or relations without a whole geometry were left out"));
+        let text = format!("{broken} ways or relations without a whole geometry were left out");
+        notes.push(Note::loss(LossCode::DroppedFeature, text));
     }
-    if stray_inner > 0 {
-        notes.push(format!("{stray_inner} inner rings (holes) outside every outer ring of their relation were left out"));
+    if parts.stray > 0 {
+        let text = format!("{} inner rings (holes) outside every outer ring of their relation were left out", parts.stray);
+        notes.push(Note::loss(LossCode::DroppedRing, text));
+    }
+    if parts.open > 0 {
+        let text = format!("{} rings that don't close were left out of relations whose other rings do", parts.open);
+        notes.push(Note::loss(LossCode::DroppedRing, text));
+    }
+    if parts.members > 0 {
+        let text = format!("{} members past the first {MAX_MEMBERS} of their relation were left out", parts.members);
+        notes.push(Note::loss(LossCode::DroppedOverLimit, text));
     }
     Ok(Answer { points: collection(points), lines: collection(lines), polygons: collection(polygons), notes })
 }
@@ -272,12 +288,23 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// What relations kept in part lost: inner rings no outer ring holds, chains of ways that don't
+/// close, and members past the most joined.
+#[derive(Debug, Default, PartialEq)]
+struct Parts {
+    stray: usize,
+    open: usize,
+    members: usize,
+}
+
 /// A multipolygon relation's polygons: its outer and inner member ways joined into rings, each
-/// inner ring in the outer one holding it; and how many inner rings no outer ring holds (left
-/// out).
-fn multipolygon(members: Option<&Value>) -> Option<(Vec<Vec<Ring>>, usize)> {
+/// inner ring in the outer one holding it; and what of it was left out. It joins at most `most`
+/// members.
+fn multipolygon(members: Option<&Value>, most: usize) -> Option<(Vec<Vec<Ring>>, Parts)> {
+    let members = members?.as_array()?;
+    let mut lost = Parts { members: members.len().saturating_sub(most), ..Parts::default() };
     let (mut outer, mut inner): (Vec<Ring>, Vec<Ring>) = (Vec::new(), Vec::new());
-    for m in members?.as_array()?.iter().take(MAX_MEMBERS) {
+    for m in members.iter().take(most) {
         if m.get("type").and_then(Value::as_str) != Some("way") {
             continue;
         }
@@ -290,26 +317,26 @@ fn multipolygon(members: Option<&Value>) -> Option<(Vec<Vec<Ring>>, usize)> {
             _ => outer.push(pts),
         }
     }
-    let outer = join(outer);
+    let outer = join(outer, &mut lost.open);
     if outer.is_empty() {
         return None;
     }
     let mut polys: Vec<Vec<Ring>> = outer.into_iter().map(|r| vec![r]).collect();
-    let mut stray = 0usize;
-    for ring in join(inner) {
+    for ring in join(inner, &mut lost.open) {
         // An inner ring may touch its outer ring at a vertex, which tests either way: the first of
         // a few vertices inside an outer ring decides.
         let holder = ring.iter().take(8).find_map(|p| polys.iter().position(|poly| poly.first().is_some_and(|o| inside(*p, o))));
         match holder.and_then(|i| polys.get_mut(i)) {
             Some(poly) => poly.push(ring),
-            None => stray += 1,
+            None => lost.stray += 1,
         }
     }
-    Some((polys, stray))
+    Some((polys, lost))
 }
 
-/// Joins ways end to end into closed rings; a chain that can't be closed is dropped.
-fn join(mut ways: Vec<Ring>) -> Vec<Ring> {
+/// Joins ways end to end into closed rings; a chain that can't be closed is dropped, counted in
+/// `open`.
+fn join(mut ways: Vec<Ring>, open: &mut usize) -> Vec<Ring> {
     let mut rings = Vec::new();
     while let Some(mut ring) = ways.pop() {
         while ring.first() != ring.last() && ring.len() < MAX_POINTS {
@@ -323,6 +350,8 @@ fn join(mut ways: Vec<Ring>) -> Vec<Ring> {
         }
         if ring.len() >= 4 && ring.first() == ring.last() {
             rings.push(ring);
+        } else {
+            *open += 1;
         }
     }
     rings
@@ -441,7 +470,9 @@ mod tests {
         let mp = &r.polygons["features"][2]["geometry"];
         assert_eq!(mp["type"], "MultiPolygon");
         assert_eq!(mp["coordinates"][0].as_array().map(Vec::len), Some(2), "the inner ring is in the outer polygon");
-        assert!(r.notes.iter().any(|m| m.contains("1 relations other")) && r.notes.iter().any(|m| m.contains("1 ways or relations")));
+        assert!(
+            r.notes.iter().any(|m| m.text.contains("1 relations other")) && r.notes.iter().any(|m| m.text.contains("1 ways or relations"))
+        );
         assert_eq!(r.layers().len(), 3);
         // A server's error, as HTML; a timeout remark.
         assert!(
@@ -483,6 +514,17 @@ mod tests {
         let rel = json!({"elements": [{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "x"}, "members": [outer, hole, stray]}]});
         let r = parse(rel.to_string().as_bytes()).unwrap();
         assert_eq!(r.polygons["features"][0]["geometry"]["coordinates"][0].as_array().map(Vec::len), Some(2));
-        assert!(r.notes.iter().any(|n| n.contains("1 inner rings")), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.text.contains("1 inner rings")), "{:?}", r.notes);
+
+        // So is an outer ring that doesn't close beside one that does, and members past the most;
+        // a whole relation loses nothing.
+        let open = way(&[[20.0, 0.0], [24.0, 0.0], [24.0, 4.0]], "outer");
+        let members = json!([outer, hole, open, stray]);
+        let (polys, lost) = multipolygon(Some(&members), 3).unwrap();
+        assert_eq!((polys.len(), lost), (1, Parts { stray: 0, open: 1, members: 1 }));
+        assert_eq!(multipolygon(Some(&json!([outer, hole])), 3).unwrap().1, Parts::default());
+        let rel = json!({"elements": [{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "x"}, "members": [outer, open]}]});
+        let r = parse(rel.to_string().as_bytes()).unwrap();
+        assert_eq!(r.notes.iter().map(|n| n.loss).collect::<Vec<_>>(), [Some(LossCode::DroppedRing)]);
     }
 }

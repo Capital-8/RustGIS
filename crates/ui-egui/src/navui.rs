@@ -329,8 +329,12 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                             st.error = None;
                             // Shown, unless the pane was closed meanwhile.
                             if let Some(r) = st.routes.first().filter(|_| open) {
-                                let e = r.extent();
+                                let (e, lost) = (r.extent(), r.lost.clone());
                                 fit(app, e);
+                                for mut note in lost {
+                                    note.text = format!("Directions: {}", note.text);
+                                    app.session.say(note);
+                                }
                             }
                         }
                         Err(e) => {
@@ -1000,6 +1004,7 @@ mod tests {
             summary: String::new(),
             steps: vec![step(0.0, 10.0), step(100.0, 20.0), step(200.0, 0.0)],
             stops_m: vec![200.0],
+            lost: Vec::new(),
         };
         assert_eq!(distance_at(&r, 0.0), 0.0);
         assert!((distance_at(&r, 5.0) - 50.0).abs() < 1e-9);
