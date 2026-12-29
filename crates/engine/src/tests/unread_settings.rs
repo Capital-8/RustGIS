@@ -28,7 +28,6 @@ fn settings_that_do_not_read_are_said_once_with_their_count() {
         ("fill_layers", json!("no"), 1),
         ("fill_layers", json!([{}, 7, "x"]), 2),
         ("fill_layers", json!(vec![json!({}); rustgis_map::fills::MAX_FILLS + 3]), 3),
-        ("reference_scale", json!(-4), 1),
         ("no_fill", json!({"how": "later"}), 1),
         ("hidden_fills", json!(5), 1),
     ] {
@@ -38,6 +37,14 @@ fn settings_that_do_not_read_are_said_once_with_their_count() {
         let one = losses.len() == 1 && losses[0].0 == LossCode::DroppedValue;
         assert!(one && losses[0].1.starts_with(&format!("{n} setting(s) in '{name}'")), "{key} {damaged}: {losses:?}");
     }
+    // A reference scale out of range has a notice of its own, and only that one.
+    let mut project = whole.clone();
+    project["maps"][0]["layers"][0]["reference_scale"] = json!(-4);
+    let losses = said(&project);
+    assert!(
+        losses.len() == 1 && losses[0].0 == LossCode::DroppedValue && losses[0].1.contains("reference scale out of range"),
+        "{losses:?}"
+    );
     // None given is no loss.
     for key in ["symbol_by", "fill_layers", "reference_scale"] {
         let mut project = whole.clone();

@@ -6758,8 +6758,9 @@ fn de_class_fills<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(symbolo
 /// Reads a layer's reference scale as `layer.referenceScale` would leave it: one out of
 /// [`REFERENCE_SCALES`] (or not a number) is none. A project file is hostile input.
 fn de_reference_scale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    // (The engine says it, with the layers it is of: `refused_reference_scales`.)
     let v: Option<f64> = Option::deserialize(d)?;
-    Ok(fills::kept_or_unread(v.is_some(), v.filter(|r| (REFERENCE_SCALES.0..=REFERENCE_SCALES.1).contains(r))))
+    Ok(v.filter(|r| (REFERENCE_SCALES.0..=REFERENCE_SCALES.1).contains(r)))
 }
 
 impl Map {
