@@ -250,19 +250,19 @@ pub fn parse(bytes: &[u8]) -> Result<Answer, String> {
         notes.push(Note::loss(LossCode::DroppedFeature, text));
     }
     if broken > 0 {
-        let text = format!("{broken} ways or relations without a whole geometry were left out");
+        let text = format!("{broken} way(s) or relation(s) without a whole geometry were left out");
         notes.push(Note::loss(LossCode::DroppedFeature, text));
     }
     if parts.stray > 0 {
-        let text = format!("{} inner rings (holes) outside every outer ring of their relation were left out", parts.stray);
+        let text = format!("{} inner ring(s) (holes) outside every outer ring of their relation were left out", parts.stray);
         notes.push(Note::loss(LossCode::DroppedRing, text));
     }
     if parts.open > 0 {
-        let text = format!("{} rings that don't close were left out of relations whose other rings do", parts.open);
+        let text = format!("{} ring(s) that don't close were left out of relations whose other rings do", parts.open);
         notes.push(Note::loss(LossCode::DroppedRing, text));
     }
     if parts.members > 0 {
-        let text = format!("{} members past the first {MAX_MEMBERS} of their relation were left out", parts.members);
+        let text = format!("{} member(s) past the first {MAX_MEMBERS} of their relation were left out", parts.members);
         notes.push(Note::loss(LossCode::DroppedOverLimit, text));
     }
     Ok(Answer { points: collection(points), lines: collection(lines), polygons: collection(polygons), notes })
@@ -471,7 +471,8 @@ mod tests {
         assert_eq!(mp["type"], "MultiPolygon");
         assert_eq!(mp["coordinates"][0].as_array().map(Vec::len), Some(2), "the inner ring is in the outer polygon");
         assert!(
-            r.notes.iter().any(|m| m.text.contains("1 relations other")) && r.notes.iter().any(|m| m.text.contains("1 ways or relations"))
+            r.notes.iter().any(|m| m.text.contains("1 relations other"))
+                && r.notes.iter().any(|m| m.text.contains("1 way(s) or relation(s)"))
         );
         assert_eq!(r.layers().len(), 3);
         // A server's error, as HTML; a timeout remark.
@@ -525,7 +526,7 @@ mod tests {
         let rel = json!({"elements": [{"type": "relation", "id": 1, "tags": {"type": "multipolygon", "landuse": "x"}, "members": [outer, hole, stray]}]});
         let r = parse(rel.to_string().as_bytes()).unwrap();
         assert_eq!(r.polygons["features"][0]["geometry"]["coordinates"][0].as_array().map(Vec::len), Some(2));
-        assert!(r.notes.iter().any(|n| n.text.contains("1 inner rings")), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.text.contains("1 inner ring(s)")), "{:?}", r.notes);
 
         // So is an outer ring that doesn't close beside one that does, and members past the most;
         // a whole relation loses nothing.

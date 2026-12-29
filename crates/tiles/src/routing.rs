@@ -321,8 +321,8 @@ fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
         lost.push(Note::loss(LossCode::DroppedOverLimit, text));
     }
     if unread > 0 {
-        let text = format!("the line of {unread} steps couldn't be read: the route goes straight past them");
-        lost.push(Note::loss(LossCode::DroppedValue, text));
+        let text = format!("the line of {unread} step(s) couldn't be read: the route goes straight past them");
+        lost.push(Note::loss(LossCode::DroppedGeometry, text));
     }
     Some(Route {
         lost,
@@ -574,7 +574,7 @@ mod tests {
             let mut odd = r.clone();
             odd["legs"][0]["steps"][0]["geometry"] = line;
             let odd = route(&odd, MAX_STEPS, MAX_LINE).unwrap();
-            assert_eq!(odd.lost.iter().map(|n| n.loss).collect::<Vec<_>>(), vec![Some(LossCode::DroppedValue); lost]);
+            assert_eq!(odd.lost.iter().map(|n| n.loss).collect::<Vec<_>>(), vec![Some(LossCode::DroppedGeometry); lost]);
         }
     }
 
