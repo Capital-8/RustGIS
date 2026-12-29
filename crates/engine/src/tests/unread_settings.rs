@@ -29,6 +29,8 @@ fn settings_that_do_not_read_are_said_once_with_their_count() {
         ("fill_layers", json!([{}, 7, "x"]), 2),
         ("fill_layers", json!(vec![json!({}); rustgis_map::fills::MAX_FILLS + 3]), 3),
         ("reference_scale", json!(-4), 1),
+        ("no_fill", json!({"how": "later"}), 1),
+        ("hidden_fills", json!(5), 1),
     ] {
         let mut project = whole.clone();
         project["maps"][0]["layers"][0][key] = damaged.clone();

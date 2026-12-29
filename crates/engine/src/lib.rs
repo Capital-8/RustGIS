@@ -7325,7 +7325,7 @@ fn unread_notices(read: &[(&String, rustgis_map::fills::Unread)]) -> Vec<(rustgi
         ),
         said(
             LossCode::DroppedValue,
-            "{n} setting(s) in {names} that couldn't be read (damaged, or a later version's) left out: each is as if the file didn't give it",
+            "{n} setting(s) in {names} left out (damaged, a later version's, or past a limit): each is as if the file didn't give it, and a colour ramp is drawn gray",
             |unread| unread.settings,
         ),
     ]
