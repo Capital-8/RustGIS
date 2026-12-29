@@ -123,6 +123,8 @@ pub struct EarthEngineSource {
 }
 
 /// A tile layer.
+// (`remote = "Self"` makes the derived reader and writer plain functions: the `Deserialize` below
+// wraps the one to count the settings that didn't read.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", remote = "Self")]
 pub struct TileLayer {
@@ -322,9 +324,7 @@ fn lenient_legends<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<rustgis
     };
     let given = list.len();
     let kept = checked_legends(list.into_iter().filter_map(legend));
-    for _ in kept.len()..given {
-        crate::fills::unread_setting();
-    }
+    crate::fills::unread_settings(given.saturating_sub(kept.len()));
     Ok(kept)
 }
 
@@ -409,11 +409,10 @@ fn lenient_source_layers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<S
         }
     };
     let names: std::collections::HashSet<&str> = list.iter().filter_map(serde_json::Value::as_str).collect();
+    // The entries that differ: each that isn't text, and each name once.
     let unlike = list.iter().filter(|v| !v.is_string()).count() + names.len();
     let kept = checked_source_layers(list.iter().filter_map(serde_json::Value::as_str));
-    for _ in kept.len()..unlike {
-        crate::fills::unread_setting();
-    }
+    crate::fills::unread_settings(unlike.saturating_sub(kept.len()));
     Ok(kept)
 }
 

@@ -61,6 +61,7 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         tiles.last_mut().unwrap()[key] = given.clone();
         let losses = said(&project);
         assert_eq!(!losses.is_empty(), lost, "{key} {given}: {losses:?}");
-        assert!(losses.iter().all(|(_, text)| text.contains("1 ")), "{losses:?}");
+        let what = "1 tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range";
+        assert!(losses.iter().all(|(_, text)| text.contains(what)), "{losses:?}");
     }
 }

@@ -86,7 +86,12 @@ fn add_unread(n: Unread) {
 
 /// Counts a setting that didn't read, for whoever reads what holds it ([`counted`]).
 pub(crate) fn unread_setting() {
-    add_unread(Unread { settings: 1, ..Unread::NONE });
+    unread_settings(1);
+}
+
+/// Counts `n` settings that didn't read ([`unread_setting`]).
+pub(crate) fn unread_settings(n: usize) {
+    add_unread(Unread { settings: u32::try_from(n).unwrap_or(u32::MAX), ..Unread::NONE });
 }
 
 /// `v`, counted ([`unread_setting`]) when a value was given and it is none.
@@ -515,15 +520,17 @@ fn fills_of(v: serde_json::Value) -> Vec<FillLayer> {
             return Vec::new();
         }
     };
-    for _ in MAX_FILLS..list.len() {
-        unread_setting();
-    }
+    // The first that read are kept; every other counts, those past the most without reading them.
     // (A fill left out counts none of its levels.)
-    list.into_iter()
-        .take(MAX_FILLS)
-        .filter_map(|f| kept_or_unread(true, counted_if_read(|| serde_json::from_value::<FillLayer>(f)).ok()))
+    let given = list.len();
+    let kept: Vec<FillLayer> = list
+        .into_iter()
+        .filter_map(|f| counted_if_read(|| serde_json::from_value::<FillLayer>(f)).ok())
         .map(FillLayer::clamped)
-        .collect()
+        .take(MAX_FILLS)
+        .collect();
+    unread_settings(given.saturating_sub(kept.len()));
+    kept
 }
 
 /// A renderer's per-class fills read as [`de_fills`] reads a layer's; a class left with none is
@@ -603,6 +610,11 @@ mod tests {
         // A fill left out (unreadable) counts none of its levels.
         let (kept, adjusted) = counted(|| fills_of(serde_json::json!([{"level": 300, "pattern": "x"}, {"level": 9}])));
         assert_eq!((kept.len(), adjusted), (1, Unread { levels: 0, settings: 1 }), "{kept:?}");
+        // One that doesn't read takes no place from those that do.
+        let mut list = vec![serde_json::json!({"pattern": 7}); 2];
+        list.extend(vec![serde_json::json!({}); MAX_FILLS + 1]);
+        let (kept, unread) = counted(|| fills_of(serde_json::Value::Array(list)));
+        assert_eq!((kept.len(), unread.settings), (MAX_FILLS, 3));
         // So is a colour ramp this version doesn't know, read as grey.
         for (name, settings) in [("afmhot", 0), ("a-later-one", 1)] {
             let (read, unread) = counted(|| serde_json::from_value::<crate::color::Colormap>(serde_json::json!(name)));
