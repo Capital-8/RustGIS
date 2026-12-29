@@ -543,7 +543,8 @@ pub(crate) fn private_dir() -> Result<PathBuf, String> {
 
 /// A fresh token for one relay run: 16 bytes from the operating system's random source, as 32
 /// hex characters.
-fn random_token() -> Result<String, String> {
+/// A token no one can guess, from the operating system's random source.
+pub fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| format!("the MCP relay could not read the operating system's random source: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

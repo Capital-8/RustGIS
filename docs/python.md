@@ -172,6 +172,28 @@ minutes. No separate setup is needed: the address and token come from the app's 
 file, or from the `RUSTGIS_MCP_URL` and `RUSTGIS_MCP_TOKEN` environment variables. Only this
 computer's own addresses are taken.
 
+### Open in JupyterLab
+
+**Analyze › Notebook › Open in JupyterLab** does all of that for you (desktop only). It starts
+JupyterLab on this computer, tells its notebooks how to reach RustGIS, and opens *Welcome to
+RustGIS*, a notebook that draws on your map through `rustgis.connect()`, in your browser.
+
+- It runs the `jupyter-lab` on your PATH, or the one the `RUSTGIS_JUPYTER` environment variable
+  names. Install the package beside it: `pip install "rustgis[jupyter,geopandas]"`. An app started
+  from the Dock or the Start menu may not have your shell's PATH.
+- Without one, it downloads uv, Python, JupyterLab and the `rustgis` package into RustGIS's own
+  folder the first time (about 1 GB on disk). A `RUSTGIS_UV` you set is used instead of its uv.
+- Notebooks are in `Documents/RustGIS/Notebooks`. The starter notebook is written there once; your
+  changes to it are kept.
+- It lets programs that have this app's token control RustGIS until you close RustGIS, as **Let your
+  Agents Control RustGIS** does and under the same access level, and doesn't change what RustGIS
+  remembers for next time.
+- JupyterLab listens on 127.0.0.1 only and needs a token made for the run. Clicking again opens
+  another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
+  save your notebooks first.
+
+### What it can do
+
 It has the methods of `Session`, with these differences:
 
 - `app.undo()` takes back only what was done through a connection, and `ui.*` commands are refused.

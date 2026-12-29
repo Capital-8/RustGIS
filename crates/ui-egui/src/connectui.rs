@@ -466,6 +466,26 @@ fn turn_on(app: &mut RustGisApp) {
     start_http(app);
 }
 
+/// Lets programs with this app's token in until it closes, unless they are already, and gives the
+/// MCP over HTTP port: for the notebooks of a JupyterLab the user starts here. The remembered
+/// choice stays as it is.
+pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
+    if app.relay.is_none() {
+        app.run("ui.mcpRelay", json!({}))?;
+    }
+    if app.connect.on != Some(true) {
+        app.connect.on = Some(true);
+        if let Some(relay) = &app.relay {
+            relay.set_connected_access(access(app));
+        }
+    }
+    start_http(app);
+    app.relay.as_ref().and_then(|relay| relay.http_port()).ok_or_else(|| {
+        let why = app.connect.error.clone().unwrap_or_default();
+        crate::i18n::fmt("JupyterLab's notebooks couldn't reach RustGIS: {error}", &[("error", &why)])
+    })
+}
+
 /// Agents can't connect here: why, what usually helps, and the way to try again.
 fn not_started(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, error: &str) {
     ui.add_space(4.0);

@@ -191,6 +191,13 @@ pub fn uv(progress: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
+/// Where RustGIS's uv keeps the Pythons it installs and its downloads, as the environment variables
+/// that say so.
+pub fn uv_folders() -> Result<[(&'static str, PathBuf); 2], String> {
+    let tools = plugins_dir()?.join("tools");
+    Ok([("UV_PYTHON_INSTALL_DIR", tools.join("python")), ("UV_CACHE_DIR", tools.join("cache"))])
+}
+
 /// Runs uv with `args`, passing what it reports to `progress`; its last lines name a failure.
 fn run_uv(uv: &Path, args: &[&std::ffi::OsStr], progress: &mut dyn FnMut(&str)) -> Result<(), String> {
     let tools = plugins_dir()?.join("tools");
