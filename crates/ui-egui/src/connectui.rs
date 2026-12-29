@@ -466,7 +466,7 @@ fn turn_on(app: &mut RustGisApp) {
     start_http(app);
 }
 
-/// Lets programs with this app's token in until it closes, unless they are already, and gives the
+/// Lets programs with this app's token in until [`let_in_as`], unless they are already, and gives the
 /// MCP over HTTP port: for the notebooks of a JupyterLab the user starts here. The remembered
 /// choice stays as it is.
 pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
@@ -486,9 +486,10 @@ pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
     })
 }
 
-/// Puts back who was let in before [`let_in_for_now`].
+/// Puts back who was let in before [`let_in_for_now`], unless the user let agents in for good since.
 pub(crate) fn let_in_as(app: &mut RustGisApp, before: Option<bool>) {
-    if app.connect.on != before {
+    let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
+    if !kept && app.connect.on != before {
         app.connect.on = before;
         if let Some(relay) = &app.relay {
             relay.set_connected_access(relay_access(app));

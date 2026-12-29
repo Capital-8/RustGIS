@@ -35,6 +35,8 @@ pub struct Jupyter {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Whether the browser was sent to it.
     opened: bool,
+    /// Whether agents were let in before it started, which is put back when it ends.
+    before: Option<bool>,
 }
 
 struct Shared {
@@ -61,9 +63,11 @@ const KEY_ENV: &str = "RUSTGIS_MCP_TOKEN";
 /// What a run needs.
 struct Launch {
     /// The program and its first arguments; `None` for the one uv fetches.
-    program: Option<Vec<String>>,
+    program: Option<Vec<std::ffi::OsString>>,
     /// Where its notebooks are.
     folder: PathBuf,
+    /// Where the settings that go before the user's own Jupyter ones are written.
+    settings: PathBuf,
     /// The page it writes to open them, there while it runs.
     page: PathBuf,
     /// For its kernels: the app's address and token.
@@ -74,8 +78,18 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The page that opens a running JupyterLab.
-const PAGE_NAME: &str = "Open JupyterLab.html";
+/// Jupyter settings that hold a server to the token in its environment, whatever the user's own
+/// say: read from a folder that goes before theirs, under each name a JupyterLab reads.
+const SETTINGS: &str = "import os\nc = get_config()  # noqa\nc.IdentityProvider.token = os.environ[\"JUPYTER_TOKEN\"]\nc.ServerApp.token = os.environ[\"JUPYTER_TOKEN\"]\n";
+const SETTINGS_NAMES: [&str; 3] = ["jupyter_config.py", "jupyter_server_config.py", "jupyter_lab_config.py"];
+
+/// The page that opens a running JupyterLab, this app's own. The temporary folder is the user's
+/// alone on Windows and macOS; on Linux it isn't, and a browser kept to the user's documents reads
+/// only those, so there the page goes beside the notebooks.
+fn page_of(notebooks: &Path) -> PathBuf {
+    let name = format!("Open JupyterLab {}.html", std::process::id());
+    if cfg!(any(windows, target_os = "macos")) { std::env::temp_dir().join(name) } else { notebooks.with_file_name(name) }
+}
 
 /// `ui.jupyterLab`: starts JupyterLab, or opens the browser on the one running; with `"stop"`,
 /// stops it.
@@ -102,7 +116,8 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         j.opened = false;
         return Ok(serde_json::Value::Null);
     }
-    let program = installed().map(|p| vec![p.display().to_string()]);
+    let program = installed().map(|p| vec![p.into_os_string()]);
+    let settings = rustgis_engine::plugins::store::dir().ok_or("there is no folder for JupyterLab's settings")?.join("jupyter");
     let folder = notebooks_folder()?;
     let key = rustgis_assistant::relay::http_token()?;
     let said = if program.is_some() {
@@ -117,12 +132,14 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
     let before = app.connect.on;
     let started = crate::connectui::let_in_for_now(app).and_then(|port| {
         let env = vec![("RUSTGIS_MCP_URL", format!("http://127.0.0.1:{port}/mcp")), (KEY_ENV, key)];
-        // Beside the notebooks, where a browser kept to the user's documents can read it.
-        let page = folder.with_file_name(PAGE_NAME);
-        Jupyter::start(Launch { program, folder, page, env }, app.frame_ctx.clone())
+        let page = page_of(&folder);
+        Jupyter::start(Launch { program, folder, settings, page, env }, app.frame_ctx.clone())
     });
     match started {
-        Ok(j) => app.jupyter = Some(j),
+        Ok(mut j) => {
+            j.before = before;
+            app.jupyter = Some(j);
+        }
         Err(e) => {
             crate::connectui::let_in_as(app, before);
             return Err(e);
@@ -146,7 +163,10 @@ pub fn poll(app: &mut RustGisApp) {
             }
         }
         State::Ended(why) => {
+            let before = j.before;
             app.jupyter = None;
+            // It was let in for its notebooks: whoever wasn't in before is out again.
+            crate::connectui::let_in_as(app, before);
             match why {
                 Some(why) => app.session.notify(crate::i18n::fmt("JupyterLab stopped: {error}", &[("error", &why)]), true),
                 None => app.session.notify(crate::tl!("JupyterLab stopped").to_string(), false),
@@ -207,6 +227,21 @@ fn write_page(page: &Path, url: &str) -> Result<(), String> {
     options.open(page).and_then(|mut f| f.write_all(html.as_bytes())).map_err(|e| format!("{}: {e}", page.display()))
 }
 
+/// Writes [`SETTINGS`] in `folder`: `JUPYTER_CONFIG_PATH`, with that folder before the user's.
+fn config_path(folder: &Path) -> Result<std::ffi::OsString, String> {
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    for name in SETTINGS_NAMES {
+        let path = folder.join(name);
+        // Only when it isn't there: another copy of the app may be reading it.
+        if std::fs::read(&path).ok().as_deref() != Some(SETTINGS.as_bytes()) {
+            std::fs::write(&path, SETTINGS).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    let theirs = std::env::var_os("JUPYTER_CONFIG_PATH").filter(|p| !p.is_empty());
+    let all = std::iter::once(folder.to_path_buf()).chain(theirs.iter().flat_map(std::env::split_paths));
+    std::env::join_paths(all).map_err(|e| e.to_string())
+}
+
 impl Jupyter {
     fn start(launch: Launch, ctx: Option<egui::Context>) -> Result<Jupyter, String> {
         let token = rustgis_assistant::relay::random_token()?;
@@ -232,8 +267,8 @@ impl Jupyter {
                 *lock(&theirs.state) = State::Ended(why);
                 repaint();
             })
-            .map_err(|e| crate::i18n::fmt("The system refused a thread to start JupyterLab on ({error})", &[("error", &e.to_string())]))?;
-        Ok(Jupyter { shared, worker: Some(worker), opened: false })
+            .map_err(|e| crate::i18n::fmt("The system refused a thread for JupyterLab ({error})", &[("error", &e.to_string())]))?;
+        Ok(Jupyter { shared, worker: Some(worker), opened: false, before: None })
     }
 }
 
@@ -291,8 +326,9 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
         .args(["--ServerApp.ip=127.0.0.1".to_string(), format!("--ServerApp.port={port}"), "--ServerApp.port_retries=0".to_string()])
         .current_dir(&launch.folder)
         .envs(launch.env)
-        // The token isn't an argument, which other users of this computer could list: `guarded`
-        // looks whether their settings left it as it is.
+        // The token isn't an argument, which other users of this computer could list, but in the
+        // settings read last; `guarded` looks whether it holds.
+        .env("JUPYTER_CONFIG_PATH", config_path(&launch.settings)?)
         .env("JUPYTER_TOKEN", token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -415,13 +451,16 @@ fn end(child: &mut Child) {
     #[cfg(unix)]
     {
         use rustix::process::{Pid, Signal, kill_process_group};
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
         // Not waited for yet, so the id is still its own; 0 is refused, never this app's group.
         if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
             let _ = kill_process_group(group, Signal::TERM);
             let asked = Instant::now();
             while asked.elapsed() < STOPS_WITHIN {
-                if !matches!(child.try_wait(), Ok(None)) {
-                    return;
+                // Looked at without waiting for it, which keeps the id its own: a wrapper may end
+                // before the server it started, which the signal below then ends.
+                if !matches!(waitid(WaitId::Pid(group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT), Ok(None)) {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -473,13 +512,13 @@ mod tests {
     fn started(how: &str) -> Jupyter {
         static PAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         // `--no-browser` and the rest come after these: `--` keeps the test runner from them.
-        let exe = std::env::current_exe().unwrap().display().to_string();
-        let program = ["jupyterui::tests::fake_jupyter", FAKE, "--exact", "--nocapture", "--"].map(String::from);
+        let exe = std::env::current_exe().unwrap().into_os_string();
+        let program = ["jupyterui::tests::fake_jupyter", FAKE, "--exact", "--nocapture", "--"].map(std::ffi::OsString::from);
         let program = Some(std::iter::once(exe).chain(program).collect());
         let folder = std::env::temp_dir();
         let page = folder.join(format!("rustgis-jupyter-{}-{}.html", std::process::id(), PAGES.fetch_add(1, Ordering::Relaxed)));
         let env = vec![("RUSTGIS_MCP_URL", how.into()), (KEY_ENV, "the-apps-own".into())];
-        Jupyter::start(Launch { program, folder, page, env }, None).unwrap()
+        Jupyter::start(Launch { program, settings: folder.join("rustgis-jupyter-settings"), folder, page, env }, None).unwrap()
     }
 
     fn until(j: &Jupyter, what: impl Fn(&State) -> bool) -> State {
@@ -529,6 +568,7 @@ mod tests {
             let launch = Launch {
                 program: Some(vec!["no-such-jupyter".into()]),
                 folder: std::env::temp_dir(),
+                settings: std::env::temp_dir().join("rustgis-jupyter-settings"),
                 page: std::env::temp_dir().join("none.html"),
                 env: Vec::new(),
             };
@@ -536,7 +576,7 @@ mod tests {
             *lock(&theirs.state) = State::Ended(ended.err());
         });
         let began = Instant::now();
-        drop(Jupyter { shared: shared.clone(), worker: Some(worker.unwrap()), opened: false });
+        drop(Jupyter { shared: shared.clone(), worker: Some(worker.unwrap()), opened: false, before: None });
         assert!(began.elapsed() < STOPS_WITHIN);
         go.send(()).unwrap();
         while matches!(*lock(&shared.state), State::Starting(_)) {
@@ -560,6 +600,26 @@ mod tests {
             let j = started(how);
             let state = until(&j, |s| !matches!(s, State::Starting(_)));
             assert!(matches!(&state, State::Ended(Some(why)) if why.contains(said)), "{state:?}");
+        }
+    }
+
+    /// Agents let in for its notebooks are out again once it ends, unless they were in before.
+    #[test]
+    fn agents_are_let_in_only_while_it_runs() {
+        for before in [Some(false), Some(true)] {
+            let mut app = RustGisApp::with_sample();
+            app.services.load_pref = None;
+            app.connect.on = before;
+            app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
+            app.connect.on = Some(true);
+            let mut j = started("fail");
+            j.before = before;
+            app.jupyter = Some(j);
+            until(app.jupyter.as_ref().unwrap(), |s| matches!(s, State::Ended(_)));
+            poll(&mut app);
+            assert!(app.jupyter.is_none() && app.connect.on == before);
+            let ask = crate::connectui::relay_access(&app) == rustgis_assistant::AssistantAccess::Ask;
+            assert_eq!(ask, before == Some(false));
         }
     }
 

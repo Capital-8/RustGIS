@@ -1660,7 +1660,7 @@ fn notebook_group(app: &mut RustGisApp, ui: &mut Ui) {
                 app,
                 "python",
                 "Open in JupyterLab",
-                "Python notebooks that work on this project: starts JupyterLab and lets it control RustGIS until you close RustGIS.",
+                "Python notebooks that work on this project: starts JupyterLab and lets it control RustGIS while it runs.",
                 "ui.jupyterLab",
                 Value::Null,
                 false,

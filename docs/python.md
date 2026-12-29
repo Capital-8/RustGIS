@@ -179,19 +179,20 @@ JupyterLab on this computer, tells its notebooks how to reach RustGIS, and opens
 RustGIS*, a notebook that draws on your map through `rustgis.connect()`, in your browser.
 
 - It runs the `jupyter-lab` on your PATH, or the one the `RUSTGIS_JUPYTER` environment variable
-  names. Install the package beside it: `pip install "rustgis[jupyter,geopandas]"`. An app started
-  from the Dock or the Start menu may not have your shell's PATH.
+  names. Install the package beside it, or bring it up to date:
+  `pip install -U "rustgis[jupyter,geopandas]"`. An app started from the Dock or the Start menu may
+  not have your shell's PATH.
 - Without one, it downloads uv, Python, JupyterLab and the `rustgis` package into RustGIS's own
   folder the first time (about 1 GB on disk). A `RUSTGIS_UV` you set is used instead of its uv.
 - Notebooks are in `Documents/RustGIS/Notebooks`. The starter notebook is written there once; your
   changes to it are kept.
-- It lets programs that have this app's token control RustGIS until you close RustGIS, as **Let your
-  Agents Control RustGIS** does and under the same access level, and doesn't change what RustGIS
-  remembers for next time.
-- JupyterLab listens on 127.0.0.1 only and needs a token made for the run. If your own Jupyter
-  settings turn the token off or set another, RustGIS stops it and says so. The browser opens it
-  through `Documents/RustGIS/Open JupyterLab.html`, a page only you can read, which is there while
-  it runs. Clicking again opens another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
+- While it runs, programs that have this app's token can control RustGIS, as with **Let your Agents
+  Control RustGIS** and under the same access level. When it stops, that goes back to what it was;
+  what RustGIS remembers for next time doesn't change.
+- JupyterLab listens on 127.0.0.1 only and needs a token made for the run, whatever your own Jupyter
+  settings say. The browser opens it through a page that is there while it runs: in your temporary
+  folder, or on Linux in `Documents/RustGIS`, where only you can read it. Clicking again opens
+  another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
   save your notebooks first. If RustGIS is killed or crashes, JupyterLab may go on running: end
   `jupyter-lab` yourself.
 
