@@ -3866,6 +3866,27 @@ mod tests {
         }
     }
 
+    /// A file that doesn't open is said once in the window, read on its thread as the desktop
+    /// reads one given on the command line or by the system, or here (#2008); one that does says
+    /// nothing.
+    #[test]
+    fn a_file_that_does_not_open_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name).display().to_string();
+        std::fs::write(file("sites.csv"), "name,lon,lat\nA,8.5,47.4\n").unwrap();
+        std::fs::write(file("bad.geojson"), "{").unwrap();
+        for off_frame in [true, false] {
+            for (name, said) in [("sites.csv", 0), ("missing.geojson", 1), ("bad.geojson", 1)] {
+                let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+                app.reads_off_frame = off_frame;
+                let mark = app.session.notice_mark();
+                let _ = app.run("layer.addData", json!({"path": file(name)}));
+                landed(&mut app, 60);
+                assert_eq!(app.session.notices_since(mark).iter().filter(|n| n.error).count(), said, "{name}, {off_frame}");
+            }
+        }
+    }
+
     /// A database read in place: it applies a definition query exactly as it reads, and measures
     /// the extent of the rows it keeps.
     struct Database(Box<dyn rustgis_engine::data::source::FeatureSource>);
