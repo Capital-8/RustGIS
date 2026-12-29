@@ -374,6 +374,10 @@ A saved `map.setTiles` step that sets or clears `layers` or `styleLayers` requir
 `tile-source-style`: an older reader would run it without changing the look. The tile layer
 itself and `map.addTiles` already keep both and need nothing new.
 
+A saved `map.addTiles` step choosing a Protomaps basemap `flavour` requires `pmtiles-flavour`.
+An older reader would replay it with the automatic style. The tile layer itself keeps ordinary
+`styleLayers` and needs no new capability.
+
 Projects and map files that keep what an Earth Engine layer shows (`earthEngine` on a tile layer or a
 raster read from a box, written by `ee.add`) require `earth-engine-source`, as do saved `ee.add` steps
 with an expression and `ee.renew` steps. Saved `ee.composite` steps require `earth-engine-composite`.
@@ -885,6 +889,14 @@ graticule and saving the frame again without the setting (#3261). Saved `layout.
 `true` and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
 frame requires it as well, as does a saved `project.openText` whose project has one, and a layout
 file (`.rgislayout`) with one lists it in its header.
+
+Projects with a map frame that follows a map theme (`theme` on a map frame element) require
+`layout-frame-theme`, so an older reader refuses them instead of drawing the layers the map shows and
+saving the frame again without the theme (#4887). Saved `layout.addFrame` and `layout.update`
+commands that give a `theme` require it too (`null` doesn't). A saved `layout.import` or
+`report.existingTemplate` carrying such a frame requires it as well, as does a saved
+`project.openText` whose project has one, and a layout file (`.rgislayout`) with one lists it in its
+header.
 
 Projects with a map frame whose extent indicator is filled (`extent_fill` on a map frame element, or
 `fill` on one of its `more_extents`) require `layout-extent-fill`, so an older reader refuses them

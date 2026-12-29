@@ -875,7 +875,9 @@ whose widths, offsets, dash patterns or marker settings needed to be brought int
 a project or importing a map whose terrain exaggeration is outside 0 to 20, which is drawn at the
 nearest limit; opening a project, or importing a map, layer or style file, whose label settings
 were out of range or didn't read and were adjusted, read as off or dropped, or that dropped a
-label class with no name or the name of an earlier class.
+label class with no name or the name of an earlier class; opening or changing a project so that a
+layout's map frame follows a [map theme](maps.md#map-themes) its map doesn't have, as when the theme
+is removed.
 
 **What to do:** Check what the notice names, and correct it in the file or set it again.
 
@@ -1206,6 +1208,14 @@ Marks of an imported style were put nearer than QGIS puts them: a point's or a m
 **Where you see it:** importing a QGIS project or style with marker offsets (`.qgs`, `.qgz`, `.qml`).
 
 **What to do:** Check the layer's markers in RustGIS (its Symbology) and move them where the drawing matters.
+
+### `approximated.raster-turn` { #approximated.raster-turn }
+
+A raster layer with a rotation set (Style, Rotation) was drawn without it on the globe, where a raster lies as its file places it. The rotation is kept.
+
+**Where you see it:** a map on the globe, or an export or layout map frame of one, with a raster layer turned by **Rotation** or `raster.rotation`. One notice counts the layers and names them.
+
+**What to do:** Switch the map to a flat projection to see the raster turned, or set its rotation to 0.
 
 ### `approximated.terrain-tiles` { #approximated.terrain-tiles }
 

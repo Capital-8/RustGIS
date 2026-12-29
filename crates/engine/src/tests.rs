@@ -14011,6 +14011,105 @@ fn a_task_or_notebook_changed_or_cancelled_while_worked_out_adds_nothing() {
     }
 }
 
+/// One cell's run lands though another cell changed meanwhile, as Shift+Enter moves on to the
+/// next; not when the cell itself changed or another took its place (#1056).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cell_worked_out_lands_after_another_cell_changed() {
+    use rustgis_analysis::control::Control;
+    let p = json!({"notebook": "Dots", "cell": 2});
+    for (change, edit, lands) in [
+        ("notebook.addCell", json!({"source": "map.zoomIn {}"}), true),
+        ("notebook.editCell", json!({"cell": 1, "source": "# nothing"}), true),
+        ("notebook.editCell", json!({"cell": 2, "source": "# nothing"}), false),
+        ("notebook.moveCell", json!({"cell": 2, "to": 0}), false),
+    ] {
+        let mut s = world_with_items();
+        let layers = s.map().layers.len();
+        let read = crate::cmd::reads::read_ahead(&mut s, "notebook.run", &p).unwrap().run(&Control::stoppable()).unwrap();
+        s.run(change, &edit).unwrap();
+        let landed = crate::cmd::reads::read_land(&mut s, read);
+        assert_eq!(landed.is_ok(), lands, "{change} {edit}: {landed:?}");
+        assert_eq!(s.map().layers.len() > layers, lands, "{change} {edit}");
+    }
+    // Another cell with its source isn't taken for it once it moved.
+    let mut s = world_with_items();
+    let source = s.project.notebooks.iter().find(|nb| nb.name == "Dots").unwrap().cells[2].source.clone();
+    s.run("notebook.addCell", &json!({"notebook": "Dots", "source": source, "at": 2})).unwrap();
+    let p = json!({"notebook": "Dots", "cell": 3});
+    let read = crate::cmd::reads::read_ahead(&mut s, "notebook.run", &p).unwrap().run(&Control::stoppable()).unwrap();
+    s.run("notebook.moveCell", &json!({"notebook": "Dots", "cell": 3, "to": 0})).unwrap();
+    let landed = crate::cmd::reads::read_land(&mut s, read);
+    assert!(landed.is_err_and(|e| e.contains("changed since it was prepared")));
+}
+
+/// Cells move, count their runs and forget their outputs; a Jupyter file keeps the counts (#1056).
+#[test]
+fn notebook_cells_move_count_their_runs_and_clear() {
+    let mut s = world();
+    s.run("notebook.new", &json!({"name": "Cells"})).unwrap();
+    s.run("notebook.editCell", &json!({"cell": 1, "source": "map.zoomIn {}"})).unwrap();
+    s.run("notebook.addCell", &json!({"source": "no.such.command"})).unwrap();
+    s.run("notebook.run", &Value::Null).unwrap();
+    s.run("notebook.run", &json!({"cell": 1})).unwrap();
+    let counts = |s: &Session| s.project.notebooks[0].cells.iter().map(|c| c.run_count()).collect::<Vec<_>>();
+    assert_eq!(counts(&s), [None, Some(3), Some(2)]);
+
+    // The counts are in the .ipynb file, and carry on from it.
+    let bytes = crate::cmd::notebook::notebook_file(&mut s, 0, true).unwrap();
+    let file: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!((&file["cells"][1]["execution_count"], &file["cells"][2]["execution_count"]), (&json!(3), &json!(2)));
+    let mut other = world();
+    other.run("notebook.open", &json!({"text": String::from_utf8(bytes).unwrap()})).unwrap();
+    assert_eq!(counts(&other), [None, Some(3), Some(2)]);
+    other.run("notebook.run", &json!({"cell": 1})).unwrap();
+    assert_eq!(counts(&other), [None, Some(4), Some(2)]);
+
+    // A moved cell takes its output along, and the notebook stays the user's own.
+    s.run("notebook.moveCell", &json!({"cell": 2, "to": 0})).unwrap();
+    assert_eq!(counts(&s), [Some(2), None, Some(3)]);
+    assert!(s.item_trusted("notebook", "Cells"));
+    assert!(s.run("notebook.moveCell", &json!({"cell": 0, "to": 3})).unwrap_err().contains("0 to 2"));
+    assert!(s.run("notebook.moveCell", &json!({"cell": 0})).is_err());
+
+    assert_eq!(s.run("notebook.clearOutputs", &json!({"cell": 0})).unwrap()["cleared"], 1);
+    assert_eq!(counts(&s), [None, None, Some(3)]);
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 1);
+    assert!(s.project.notebooks[0].cells.iter().all(|c| c.output.is_none() && !c.error && c.run_count().is_none()));
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 0);
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.project.notebooks[0].cells[2].output.is_some(), "clearing can be undone");
+
+    // A Python notebook's images are outputs too.
+    let text = json!({"nbformat": 4, "metadata": {"kernelspec": {"name": "python3"}}, "cells": [{"cell_type": "code", "source": "1", "execution_count": 7,
+        "outputs": [{"output_type": "display_data", "data": {"image/png": "AAAA"}}]}]});
+    s.run("notebook.open", &json!({"text": text.to_string()})).unwrap();
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 1);
+    let nb = s.project.notebooks.last().unwrap();
+    assert!(nb.cells[0].images().is_empty() && nb.cells[0].run_count().is_none());
+}
+
+/// Results read as `key: value` with every value there; what isn't a whole result is as it was.
+#[test]
+fn notebook_results_read_as_text() {
+    use crate::cmd::notebook::readable_output as read;
+    assert_eq!(
+        read("map.zoomIn: done\nselect.all: {\"selected\":2,\"layer\":\"Cities\"}"),
+        "map.zoomIn: done\nselect.all: layer: Cities, selected: 2"
+    );
+    assert_eq!(read("a.b: [1,2.5,null,true]\na.b: {}\na.b: []"), "a.b: 1, 2.5, none, true\na.b: none\na.b: none");
+    assert_eq!(
+        read(r#"a.b: {"fields":["name","pop"],"rows":[{"n":1},{"n":[2,[3]]}],"text":"x\ny"}"#),
+        "a.b:\n  fields: name, pop\n  rows:\n    1: n: 1\n    2:\n      n:\n        1: 2\n        2: 3\n  text: \"x\\ny\""
+    );
+    for whole in ["a.b: {\"cut\":", "no command: {\"a\":1}", "Traceback: failed", "plain"] {
+        assert_eq!(read(whole), whole);
+    }
+    let deep = format!("a.b: {}1{}", "[".repeat(100), "]".repeat(100));
+    assert_eq!(read(&deep).matches('[').count(), 100 - 6, "deeper levels stay JSON");
+}
+
 /// The copy knows a task or notebook is the user's own: a step that reads a file runs there too,
 /// and the run here takes its tool's result.
 #[cfg(not(target_arch = "wasm32"))]
@@ -18634,7 +18733,7 @@ fn jupyter_python_notebooks_survive_open_and_save() {
     let saved: Value = serde_json::from_slice(&crate::cmd::notebook::notebook_file(&mut s, i, true).unwrap()).unwrap();
     let cell = &saved["cells"][0];
     assert_eq!(cell["id"], "go");
-    assert_eq!(cell["execution_count"], Value::Null);
+    assert_eq!(cell["execution_count"], 8, "the run after the file's 7");
     let text = crate::cmd::notebook::jupyter_text(&cell["outputs"][0]["text"]);
     assert!(text.starts_with("map.goToXY") && !text.contains("old"), "{text}");
     s.run("notebook.remove", &json!({"notebook": i})).unwrap();
@@ -20497,9 +20596,36 @@ fn pmtiles_archives_frame_the_map_on_their_bounds() {
     let c = center(&s);
     assert!((c.x + 19.0).abs() < 0.5 && (c.y - 65.0).abs() < 1.5, "{c:?}");
 
-    // A world archive leaves the map where it is.
+    // Asked to keep the view, an archive isn't framed (#5183).
     s.run("map.zoomToExtent", &json!({"extent": [0.0, 0.0, 10.0, 10.0]})).unwrap();
     let before = s.map().camera.center;
+    let path = iceland.display().to_string();
+    for (command, url) in [("map.addTiles", path.as_str()), ("layer.addUrl", "https://127.0.0.1:9/keep.pmtiles")] {
+        let r = s.run(command, &json!({"url": url, "zoom": false})).unwrap();
+        assert_eq!((&r["zoomed"], s.style_view.is_none()), (&json!(false), true), "{command}: {r}");
+        assert_eq!(s.map().camera.center, before, "{command}");
+    }
+    // Added again so while its header is on its way, it no longer waits to be framed; another does.
+    // (A server that takes the request and never answers: one that refuses it ends the wait.)
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = silent.local_addr().unwrap();
+    for (again, waits) in [("slow", false), ("other", true)] {
+        s.run("map.addTiles", &json!({"url": format!("http://{at}/slow.pmtiles")})).unwrap();
+        s.style_view = Some((s.map().tiles[0].clone(), s.map().camera, s.map().instance_id()));
+        s.run("map.addTiles", &json!({"url": format!("http://{at}/{again}.pmtiles"), "zoom": false})).unwrap();
+        assert_eq!(s.style_view.is_some(), waits, "{again}");
+        s.style_view = None;
+    }
+    // Nor does an overlay stop waiting when a basemap of the same archive is added beside it.
+    let url = format!("http://{at}/both.pmtiles");
+    s.run("map.addTiles", &json!({"url": url, "overlay": true})).unwrap();
+    assert!(s.style_view.is_some());
+    s.run("map.addTiles", &json!({"url": url, "zoom": false})).unwrap();
+    assert!(s.style_view.is_some(), "the overlay's");
+    s.run("map.addTiles", &json!({"url": url, "overlay": true, "zoom": false})).unwrap();
+    assert!(s.style_view.is_none());
+
+    // A world archive leaves the map where it is.
     s.run("map.addTiles", &json!({"url": world.display().to_string()})).unwrap();
     wait(&mut s);
     assert_eq!(s.map().camera.center, before);
@@ -20576,6 +20702,17 @@ fn mbtiles_archives_become_tile_layers() {
     u.run("layer.addDataBytes", &json!({"fileName": "uploaded.mbtiles", "data": b64})).unwrap();
     assert_eq!(u.map().tiles[0].url, "upload:uploaded.mbtiles");
     draws_red(&mut u);
+    // One downloaded keeps the view when asked to, as it says.
+    for (zoom, waits_or_zoomed) in [(json!(false), json!(false)), (Value::Null, json!(true))] {
+        let bounds = rusqlite::Connection::open(&path).unwrap();
+        bounds.execute_batch("DELETE FROM metadata WHERE name = 'bounds'; INSERT INTO metadata VALUES ('bounds', '5,40,10,45');").unwrap();
+        drop(bounds);
+        let bytes = std::sync::Arc::new(std::fs::read(&path).unwrap());
+        let p = json!({"name": "framed"});
+        let read = crate::cmd::raster::ByteRead::default();
+        let r = crate::cmd::raster::add_named_bytes_read(&mut u, &p, "framed.mbtiles".into(), bytes, zoom.as_bool(), read).unwrap();
+        assert_eq!(r["zoomed"], waits_or_zoomed, "{r}");
+    }
 
     // Added as data to a map with layers, it goes on top of them (#808), and draws there.
     let mut w = world();
@@ -33103,6 +33240,32 @@ fn s3_connections_listings_and_objects() {
     assert!(crate::cmd::plugins::user_only("s3.connect"));
 }
 
+/// A file added by its address and asked to be framed answers whether it was: one whose header has
+/// no extent isn't (#5183).
+#[test]
+fn a_streamed_file_says_whether_it_framed_the_map() {
+    use rustgis_data::{Dataset, Feature, Geometry, GeometryType};
+    let mut ds = Dataset::new("dots", GeometryType::Point, vec![]);
+    for i in 0..20u32 {
+        ds.features.push_row(Feature::new(u64::from(i) + 1, Some(Geometry::Point(rustgis_geom::Coord::new(f64::from(i), 45.0))), vec![]));
+    }
+    let whole = rustgis_data::source::fgb::write(&ds).unwrap();
+    // The header is a FlatBuffer after the 8 bytes of magic and its size: its table's list of
+    // fields has the extent second, and 0 there leaves it out.
+    let mut bare = whole.clone();
+    let int = |at: usize| i32::from_le_bytes(whole[at..at + 4].try_into().unwrap());
+    let table = 12 + int(12) as usize;
+    let fields = (table as i64 - i64::from(int(table))) as usize;
+    assert_ne!(whole[fields + 6..fields + 8], [0, 0]);
+    bare[fields + 6..fields + 8].fill(0);
+    for (file, framed) in [(whole.clone(), true), (bare, false)] {
+        let (base, _) = serve_ranges(file);
+        let mut s = Session::new(Project::default());
+        let r = s.run("layer.addUrl", &json!({"url": format!("{base}/dots.fgb"), "zoom": true})).unwrap();
+        assert_eq!((&r["streamed"], &r["zoomed"]), (&json!(true), &json!(framed)), "{r}");
+    }
+}
+
 /// A streamed layer outside its zoom range reads nothing for the view, as if hidden: it is not
 /// drawn there, so its features are not fetched (#412). Back in range, it reads again.
 #[test]
@@ -42710,7 +42873,7 @@ fn session_log_records_input_fingerprints_and_version() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
-    use crate::cmd::layer::{ConvertedFile, land_file_tables, reads_database_ahead};
+    use crate::cmd::layer::{ConvertedFile, CrsNotes, land_file_tables, reads_database_ahead};
     use rustgis_data::source::{Family, duckdb};
     assert!(reads_database_ahead(&json!({"database": "/tmp/a.duckdb"})));
     assert!(reads_database_ahead(&json!({"database": "postgres:host=db dbname=gis"})));
@@ -42730,22 +42893,33 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
         skipped: 0,
         other_family: 0,
     };
+    // What the read's own thread noted of coordinate systems comes with it.
+    let system = |name: &str| (name.to_string(), name.to_string());
+    // The rows read of it ahead: fewer than the file holds, to tell which were added.
+    let cities = &s.map().layer_by_name("Cities").unwrap().dataset;
+    let mut read = rustgis_data::Dataset::new("cities", cities.geometry_type, cities.fields.clone());
+    let at = rustgis_data::Geometry::Point(rustgis_data::Coord::new(1.0, 2.0));
+    read.push(Some(at), vec![rustgis_data::Value::Null; cities.fields.len()]);
     let converted = ConvertedFile {
         stamp: None,
         total: 66,
         skipped: vec!["late1".into(), "late2".into()],
         non_spatial: 2,
         converted: vec![
-            (table("cities"), Ok(out)),
+            (table("cities"), Ok((out, vec![(Family::Points, Some(Ok((read, Default::default()))))]))),
             (table("blank"), Err(rustgis_data::DataError::Format(duckdb::NO_ROWS.into()))),
             (table("broken"), Err(rustgis_data::DataError::Format("bad geometry".into()))),
         ],
+        crs: CrsNotes { used: vec![system("used")], converted: vec![system("converted")] },
+        held: Default::default(),
     };
     let before = s.map().layers.len();
     let notices = s.notices.len();
     let db = duckdb::Database::File(database.clone());
     let out = land_file_tables(&mut s, &json!({"database": database}), &db, converted).unwrap();
     assert_eq!(s.map().layers.len(), before + 1, "the converted table is added");
+    assert_eq!(out["features"], json!(1), "with the rows read ahead, not read again");
+    assert!(s.crs_used_elsewhere.contains(&system("used")) && s.crs_converted_elsewhere.contains(&system("converted")));
     assert_eq!((out["tables"].clone(), out["skippedCount"].clone()), (json!(66), json!(2)));
     let said: Vec<String> = s.notices[notices..].iter().map(|n| n.text.clone()).collect();
     let path = database.display().to_string();
@@ -42759,7 +42933,15 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
     );
     assert!(!said.iter().any(|t| t.contains("blank")), "an empty table isn't named: {said:?}");
     // A file changed between converting its tables and adding them: refused, nothing added.
-    let changed = ConvertedFile { stamp: Some([None, None]), total: 1, skipped: Vec::new(), non_spatial: 0, converted: Vec::new() };
+    let changed = ConvertedFile {
+        stamp: Some([None, None]),
+        total: 1,
+        skipped: Vec::new(),
+        non_spatial: 0,
+        converted: Vec::new(),
+        crs: Default::default(),
+        held: Default::default(),
+    };
     let layers = s.map().layers.len();
     let e = land_file_tables(&mut s, &json!({"database": database}), &db, changed).unwrap_err();
     assert_eq!(e, format!("{path} changed while its tables were converted: add it again"));
@@ -42795,8 +42977,15 @@ fn add_data_lands_a_duckdb_files_tables_converted_ahead() {
         other_family: 0,
     };
     let table = duckdb::Table { schema: "main".into(), name: "cities".into() };
-    let converted: Result<ConvertedFile, String> =
-        Ok(ConvertedFile { stamp: None, total: 1, skipped: Vec::new(), non_spatial: 0, converted: vec![(table, Ok(out))] });
+    let converted: Result<ConvertedFile, String> = Ok(ConvertedFile {
+        stamp: None,
+        total: 1,
+        skipped: Vec::new(),
+        non_spatial: 0,
+        converted: vec![(table, Ok((out, Vec::new())))],
+        crs: Default::default(),
+        held: Default::default(),
+    });
     let before = s.map().layers.len();
     let r = crate::cmd::reads::taking(&mut s, &duckdb_data_key(&path, &p), converted, |s| s.run("layer.addData", &p)).unwrap();
     assert_eq!(s.map().layers.len(), before + 1, "{r}");
@@ -59307,4 +59496,14 @@ fn rock_hachures_are_set_saved_and_refused_where_they_cant_be_drawn() {
         "{:?}",
         s.notices.iter().map(|n| &n.text).collect::<Vec<_>>()
     );
+}
+
+/// Data added by address while a drawing's map is in view goes on a map of its own, as data
+/// from a file does, rather than being refused as another map's (#5183).
+#[test]
+fn an_address_added_beside_a_drawing_goes_on_a_map_of_its_own() {
+    let mut s = world();
+    s.map_mut().projection = rustgis_map::Projection::Engineering;
+    s.run("layer.addUrl", &json!({"url": "https://example.invalid/tiles.pmtiles"})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().tiles.first().map(|t| t.kind.code())), (2, Some("pmtiles")));
 }

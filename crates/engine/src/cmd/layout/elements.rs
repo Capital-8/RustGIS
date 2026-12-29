@@ -425,8 +425,7 @@ pub(in crate::cmd::layout) fn element_anchor(p: &Value, l: &Layout, current: Opt
 pub(in crate::cmd::layout) const SHAPE_WIDTH: (f64, f64) = (0.0, 50.0);
 /// A line's or arrow's `width` in points: the least and the most a command keeps.
 pub(in crate::cmd::layout) const LINE_WIDTH: (f64, f64) = (0.1, 50.0);
-/// The most a rectangle's corners are rounded by, in millimetres.
-pub(in crate::cmd::layout) const MAX_CORNER_RADIUS: f64 = 50.0;
+pub(in crate::cmd::layout) use rustgis_map::layout::MAX_CORNER_RADIUS;
 
 /// A rectangle's `radius`: its corners rounded by up to [`MAX_CORNER_RADIUS`] mm; `d` when not given.
 pub(in crate::cmd::layout) fn corner_radius(p: &Value, d: f64) -> Result<f64, String> {
@@ -1196,7 +1195,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let Some(ElementKind::MapFrame { sections, center, map, scale, .. }) = l.element(frame).map(|e| &e.kind) else {
                 return Err(format!("element {frame} isn't a map frame"));
             };
-            let on = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).map(|m| (m, *scale));
+            let on = s.project.maps.iter().find(|m| m.is_called(map)).map(|m| (m, *scale));
             if sections.len() >= MAX_SECTIONS {
                 return Err(format!("a map frame holds at most {MAX_SECTIONS} section lines"));
             }
