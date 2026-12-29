@@ -3454,8 +3454,9 @@ mod tests {
                 props: vec![("class".into(), Value::String(class.into()))],
             };
             let answer = match path {
-                "style.json" => Ok(serde_json::json!({"version": 8, "sprite": "https://patterns.test/sprite",
-                    "sources": {"x": {"type": "vector", "tiles": ["https://patterns.test/{z}/{x}/{y}.pbf"], "maxzoom": 18}},
+                "style.json" | "coarse.json" => Ok(serde_json::json!({"version": 8, "sprite": "https://patterns.test/sprite",
+                    "sources": {"x": {"type": "vector", "tiles": ["https://patterns.test/{z}/{x}/{y}.pbf"],
+                        "maxzoom": if path == "style.json" { 18 } else { 6 }}},
                     "layers": [
                         {"id": "bg", "type": "background", "paint": {"background-color": "#f0eee8"}},
                         {"id": "land", "type": "fill", "source": "x", "source-layer": "land",
@@ -3488,22 +3489,23 @@ mod tests {
             };
             done(answer);
         });
-        let build = || {
+        let map = |style: &str| {
             let mut m = Map::new("Map");
             m.graticule = false;
-            m.tiles.push(TileLayer::new("Land", TileKind::Style, "https://patterns.test/style.json"));
+            m.tiles.push(TileLayer::new("Land", TileKind::Style, format!("https://patterns.test/{style}")));
             m
         };
+        let build = || map("style.json");
         let half = rustgis_engine::render::rustgis_tiles::template::HALF_WORLD;
         // At a level, with the view on its pixels: elsewhere the CPU path's squares are rounded to
         // whole ones, and its images' place with them.
-        for zoom in [2.0f64, 17.0] {
+        for (zoom, style) in [(2.0f64, "style.json"), (17.0, "style.json"), (17.0, "coarse.json")] {
             let res = half / 256.0 / zoom.exp2();
             let at = lonlat_to_merc(Coord::new(151.2, -33.86));
             let center = Coord::new((at.x / res).round() * res, (at.y / res).round() * res);
             let camera = Camera { center, res, bearing: 0.0, pitch: 0.0 };
             let view = View { width: 500.0, height: 360.0, pixels_per_point: 1.0, camera, sky: false };
-            let mut m = build();
+            let mut m = map(style);
             for _ in 0..500 {
                 if render::render(&mut m, &view).is_some_and(|r| !r.tiles_pending) {
                     break;
@@ -3516,8 +3518,14 @@ mod tests {
                 .iter()
                 .filter_map(|c| if let DrawCmd::TileMeshes { tiles } = c { Some(tiles) } else { None })
                 .flatten()
-                .map(|t| t.mesh.patterns.clone().expect("its images"))
+                .map(|t| t.mesh.patterns.clone())
                 .collect();
+            // Eleven levels past its tiles, too far to place the images' pixels: average colours.
+            if style == "coarse.json" {
+                assert!(!sheets.is_empty() && sheets.iter().all(Option::is_none));
+                continue;
+            }
+            let sheets: Vec<_> = sheets.into_iter().map(|s| s.expect("its images")).collect();
             assert!(sheets.len() > 1 && sheets.iter().all(|s| Arc::ptr_eq(s, &sheets[0]) && s.images.len() == 2), "one sheet at {zoom}");
             assert_parity_within(&format!("vector tile patterns {zoom}"), build, &view, wgpu::Backends::all(), 0);
         }

@@ -78,11 +78,17 @@ pub struct PatternImage {
     pub ratio: f32,
 }
 
-/// The most images a mesh repeats (a renderer gives each tile's as many places), and the side of
-/// their sheet, pixels (which every device holds). A fill whose image doesn't fit is drawn in the
-/// image's average colour.
-pub const MAX_PATTERNS: usize = 64;
+/// The most images a mesh repeats: a renderer gives each tile's as many places.
+pub use rustgis_tiles::shapes::MAX_PATTERNS;
+
+/// The side of their sheet, pixels (which every device holds). A fill whose image doesn't fit is
+/// drawn in the image's average colour.
 const MAX_PATTERN_SHEET: u32 = 2048;
+
+/// How many levels past its own a tile's fills repeat images at. Further, a pixel of a tile grown to
+/// millions of them can't be told from the next in the numbers a shader has, and an image would
+/// show in blocks: its average colour is drawn.
+const MAX_PATTERN_OVERZOOM: u8 = 10;
 
 impl PatternSheet {
     /// The sheet of `images`, shared by the meshes with the same ones; `None` with none.
@@ -107,20 +113,34 @@ impl PatternSheet {
     }
 
     fn made(images: &BTreeMap<String, Image>) -> Option<PatternSheet> {
-        // In rows, each as high as its highest image.
-        let widest = images.values().map(|i| i.pixmap.width()).max()?.clamp(256, MAX_PATTERN_SHEET);
-        let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
-        let mut placed = Vec::new();
-        for (name, image) in images {
-            let (w, h) = (image.pixmap.width(), image.pixmap.height());
-            if x + w > widest {
-                (x, y, row) = (0, y + row, 0);
+        let from = images.clone();
+        let images: Vec<(&String, &Image)> =
+            images.iter().filter(|(_, i)| i.ratio.is_finite() && i.ratio > 0.0).take(MAX_PATTERNS).collect();
+        // In rows, each as high as its highest image, in a sheet of `widest`.
+        let in_rows = |widest: u32| {
+            let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
+            let mut placed = Vec::new();
+            for &(name, image) in &images {
+                let (w, h) = (image.pixmap.width(), image.pixmap.height());
+                if w > widest {
+                    continue;
+                }
+                if x + w > widest {
+                    (x, y, row) = (0, y + row, 0);
+                }
+                if y + h > MAX_PATTERN_SHEET {
+                    continue;
+                }
+                placed.push((name, image, [x, y, w, h]));
+                (x, row) = (x + w, row.max(h));
             }
-            if w > widest || y + h > MAX_PATTERN_SHEET || placed.len() >= MAX_PATTERNS || !(image.ratio.is_finite() && image.ratio > 0.0) {
-                continue;
-            }
-            placed.push((name, image, [x, y, w, h]));
-            (x, row) = (x + w, row.max(h));
+            placed
+        };
+        // The narrowest that holds them all, or the widest there is.
+        let (mut widest, mut placed) = (256, in_rows(256));
+        while placed.len() < images.len() && widest < MAX_PATTERN_SHEET {
+            widest *= 2;
+            placed = in_rows(widest);
         }
         let height = placed.iter().map(|(_, _, r)| r[1] + r[3]).max()?;
         let mut picture = tiny_skia::Pixmap::new(widest, height)?;
@@ -138,8 +158,13 @@ impl PatternSheet {
             picture,
             places: placed.iter().enumerate().map(|(i, (name, ..))| ((*name).clone(), i)).collect(),
             images: placed.iter().map(|(_, image, rect)| PatternImage { rect: *rect, ratio: image.ratio }).collect(),
-            from: images.clone(),
+            from,
         })
+    }
+
+    /// Its size with the images it was made from, bytes.
+    fn bytes(&self) -> usize {
+        self.picture.data().len() + self.from.values().map(|i| i.pixmap.data().len()).sum::<usize>()
     }
 }
 
@@ -158,7 +183,7 @@ impl TileMesh {
     pub fn bytes(&self) -> usize {
         std::mem::size_of_val(self.vertices.as_slice())
             + std::mem::size_of_val(self.indices.as_slice())
-            + self.patterns.as_ref().map_or(0, |s| s.picture.data().len())
+            + self.patterns.as_ref().map_or(0, |s| s.bytes())
     }
 
     /// The index ranges showing at `zoom`, bottom first.
@@ -549,7 +574,10 @@ pub fn meshes(
     let make = |i: &usize| -> Option<Arc<TileMesh>> {
         let t = tiles.get(*i)?;
         let Payload::Vector(tile) = &*t.payload else { return None };
-        let s = shapes(style, source, tile, level);
+        let mut s = shapes(style, source, tile, level);
+        if level.saturating_sub(t.z) > MAX_PATTERN_OVERZOOM {
+            s.patterns.clear();
+        }
         Some(Arc::new(TileMesh { waiting: s.waiting, sheets: s.sheets, ..tessellate(tile, &s.runs, t.z, &s.patterns) }))
     };
     // A tile that panicked (hostile data) is done: an empty mesh, kept, so it isn't made again
@@ -728,7 +756,16 @@ mod tests {
         assert!(!filled.indices.is_empty());
         assert!(filled.vertices.iter().all(|v| (v.along, v.color, v.color_next) == (-2.0, [255; 4], [0; 4])));
         let sheet = filled.patterns.clone().unwrap();
-        assert_eq!(sheet.images.iter().map(|i| i.rect).collect::<Vec<_>>(), [[0, 0, 300, 5], [0, 5, 8, 4]]);
+        assert_eq!(sheet.images.iter().map(|i| i.rect).collect::<Vec<_>>(), [[0, 0, 300, 5], [300, 0, 8, 4]]);
+        // As wide as it takes to hold them, and no more of them than a renderer has places for.
+        let packed = |n: usize, ratio: f32| {
+            let images = (0..n).map(|i| (format!("{i:03}"), Image { ratio, ..image(256, 256) })).collect();
+            PatternSheet::of(&images)
+        };
+        let full = packed(64, 1.0).unwrap();
+        assert_eq!((full.images.len(), full.picture.width(), full.picture.height()), (64, 2048, 2048));
+        assert_eq!(packed(65, 1.0).unwrap().images.len(), 64);
+        assert!(packed(3, 0.0).is_none() && packed(3, f32::NAN).is_none());
         assert!(filled.bytes() > sheet.picture.data().len());
         // The same images, cut again: the same sheet.
         let again = images.iter().map(|(name, i)| (name.clone(), image(i.pixmap.width(), i.pixmap.height()))).collect();
