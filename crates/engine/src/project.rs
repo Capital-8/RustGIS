@@ -4136,6 +4136,16 @@ pub(crate) fn tile_notices(repairs: rustgis_map::tiles::TileRepairs, name: &str)
     done.notices(name, "while checking the tile layer").into_iter().map(|(_, n)| n).collect()
 }
 
+/// The settings that didn't read of the tile layers of a map file named `map`, by layer, said once
+/// as a project's are.
+pub(crate) fn map_tile_notices(settings: &[(usize, String)], map: &str) -> Vec<ReadNotice> {
+    let mut done = Repaired::default();
+    for (n, layer) in settings {
+        done.tile_settings.add(*n, layer);
+    }
+    done.notices(map, "while importing the map").into_iter().map(|(_, n)| n).collect()
+}
+
 /// What [`Project::repair`] removed, cut or renamed outside the layouts, for its notices.
 #[derive(Default)]
 struct Repaired {

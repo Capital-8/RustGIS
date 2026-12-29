@@ -108,6 +108,15 @@ fn a_tile_layers_unread_settings_are_said_wherever_it_ends_up() {
     let mut many = vec![tile.clone(); rustgis_map::tiles::MAX_TILE_LAYERS];
     many.push(damaged(tile.clone(), "Last"));
     assert_eq!(imported(many), 0);
+    // Several are said once, with their count and names.
+    let mut both = map.clone();
+    both["tiles"] = json!([damaged(tile.clone(), "One"), damaged(tile.clone(), "Two")]);
+    let mut s = super::world();
+    let from = s.notices.len();
+    s.run("map.import", &json!({"text": both.to_string()})).unwrap();
+    let said_of: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).collect();
+    assert_eq!(said_of.len(), 1, "{said_of:?}");
+    assert!(["2 tile", "One", "Two"].iter().all(|part| said_of[0].text.contains(part)), "{said_of:?}");
     // Those left out for their address take no place, and say nothing of their settings.
     let mut unusable = damaged(tile.clone(), "Unusable");
     unusable["url"] = json!("nowhere/{z}/{x}/{y}.png");

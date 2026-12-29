@@ -674,7 +674,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             // Its tile layers' settings that didn't read, as a project's are said: of those kept (whose
             // address can be fetched, as many as a map takes), before the COGs among them become
             // raster layers. A file named from a folder not known here is kept without a look at it.
-            let mut kept = 0usize;
+            let (mut kept, mut unread) = (0usize, Vec::new());
             for t in &mut m.tiles {
                 let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
                 let unbound = t.local_file().is_some_and(rustgis_map::paths::is_project_relative);
@@ -691,9 +691,10 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                         continue;
                     }
                 }
-                for notice in crate::project::tile_notices(rustgis_map::tiles::TileRepairs { settings, ..Default::default() }, &t.name) {
-                    s.say_read(notice);
-                }
+                unread.push((settings, t.name.clone()));
+            }
+            for notice in crate::project::map_tile_notices(&unread, &m.name) {
+                s.say_read(notice);
             }
             // An older map file's plain COG tile layers open as raster layers read in place, as a
             // project's do (a project imported had them opened as it was read).
