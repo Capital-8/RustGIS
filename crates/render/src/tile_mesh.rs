@@ -163,7 +163,7 @@ impl PatternSheet {
     }
 
     /// Its size with the images it was made from, bytes.
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.picture.data().len() + self.from.values().map(|i| i.pixmap.data().len()).sum::<usize>()
     }
 }
@@ -179,11 +179,9 @@ pub struct MeshRun {
 }
 
 impl TileMesh {
-    /// Its size, bytes.
+    /// Its size, bytes, but for the sheet it shares with other meshes ([`PatternSheet::bytes`]).
     pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.vertices.as_slice())
-            + std::mem::size_of_val(self.indices.as_slice())
-            + self.patterns.as_ref().map_or(0, |s| s.bytes())
+        std::mem::size_of_val(self.vertices.as_slice()) + std::mem::size_of_val(self.indices.as_slice())
     }
 
     /// The index ranges showing at `zoom`, bottom first.
@@ -680,25 +678,61 @@ pub(crate) fn parallel_on<T: Sync, R: Send>(items: &[T], threads: usize, f: impl
     items.iter().map(|i| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i))).ok()).collect()
 }
 
+/// The size of a set of meshes, bytes, each sheet of images counted once for those that share it.
+#[derive(Default)]
+struct Size {
+    bytes: usize,
+    /// How many of the meshes share each sheet, by its address.
+    sharing: HashMap<usize, usize>,
+}
+
+impl Size {
+    fn add(&mut self, mesh: &TileMesh) {
+        self.bytes = self.bytes.saturating_add(mesh.bytes());
+        if let Some(sheet) = &mesh.patterns {
+            let n = self.sharing.entry(Arc::as_ptr(sheet) as usize).or_default();
+            if *n == 0 {
+                self.bytes = self.bytes.saturating_add(sheet.bytes());
+            }
+            *n += 1;
+        }
+    }
+
+    /// Takes out one of the meshes added.
+    fn remove(&mut self, mesh: &TileMesh) {
+        self.bytes = self.bytes.saturating_sub(mesh.bytes());
+        if let Some(sheet) = &mesh.patterns
+            && let Some(n) = self.sharing.get_mut(&(Arc::as_ptr(sheet) as usize))
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.bytes = self.bytes.saturating_sub(sheet.bytes());
+            }
+        }
+    }
+}
+
 /// Drops the meshes of tiles and styles gone, and past the budget those unused longest (but
 /// never those of the call at `tick`: a view's own meshes may go past the budget, bounded by
 /// the size of its tiles).
 fn evict(s: &mut Store, tick: u64) {
     // Those of tiles the tile cache let go, and styles gone, go first, budget or not.
     s.entries.retain(|_, e| e.payload.strong_count() > 0 && e.style.strong_count() > 0);
-    s.bytes = s.entries.values().map(|e| e.mesh.bytes()).sum();
+    let mut size = Size::default();
+    s.entries.values().for_each(|e| size.add(&e.mesh));
+    s.bytes = size.bytes;
     if s.bytes <= BUDGET {
         return;
     }
-    let mut old: Vec<(u64, Key, usize)> =
-        s.entries.iter().filter(|(_, e)| e.used != tick).map(|(k, e)| (e.used, *k, e.mesh.bytes())).collect();
+    let mut old: Vec<(u64, Key)> = s.entries.iter().filter(|(_, e)| e.used != tick).map(|(k, e)| (e.used, *k)).collect();
     old.sort_unstable_by_key(|o| o.0);
-    for (_, k, bytes) in old {
+    for (_, k) in old {
         if s.bytes <= BUDGET {
             break;
         }
-        s.entries.remove(&k);
-        s.bytes = s.bytes.saturating_sub(bytes);
+        let Some(e) = s.entries.remove(&k) else { continue };
+        size.remove(&e.mesh);
+        s.bytes = size.bytes;
     }
 }
 
@@ -766,7 +800,15 @@ mod tests {
         assert_eq!((full.images.len(), full.picture.width(), full.picture.height()), (64, 2048, 2048));
         assert_eq!(packed(65, 1.0).unwrap().images.len(), 64);
         assert!(packed(3, 0.0).is_none() && packed(3, f32::NAN).is_none());
-        assert!(filled.bytes() > sheet.picture.data().len());
+        // Counted once for the meshes that share it, and until the last of them goes.
+        let mut size = Size::default();
+        size.add(&filled);
+        size.add(&filled);
+        assert_eq!(size.bytes, 2 * filled.bytes() + sheet.bytes());
+        size.remove(&filled);
+        assert_eq!(size.bytes, filled.bytes() + sheet.bytes());
+        size.remove(&filled);
+        assert_eq!(size.bytes, 0);
         // The same images, cut again: the same sheet.
         let again = images.iter().map(|(name, i)| (name.clone(), image(i.pixmap.width(), i.pixmap.height()))).collect();
         assert!(Arc::ptr_eq(&sheet, tessellate(&tile(), &fill("dots"), 1, &again).patterns.as_ref().unwrap()));
