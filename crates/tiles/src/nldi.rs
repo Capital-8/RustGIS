@@ -209,11 +209,9 @@ pub fn parse_flowtrace(bytes: &[u8]) -> Result<Trace, String> {
     };
     if line.is_empty() {
         // Its notices would go with the failed command, so the error says what was left out.
-        let mut why = problem(&v);
-        for note in &lost {
-            why = format!("{why}: {}", note.text);
-        }
-        return Err(why);
+        let why: Vec<&str> = lost.iter().map(|note| note.text.as_str()).collect();
+        let why = if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) };
+        return Err(format!("{}{why}", problem(&v)));
     }
     let comid = line.iter().find_map(comid_of);
     let fc = |f: Vec<Value>| json!({"type": "FeatureCollection", "features": f});
