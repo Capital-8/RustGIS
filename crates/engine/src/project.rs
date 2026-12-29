@@ -4378,7 +4378,11 @@ impl Repaired {
         }
         let t = &self.tile_settings;
         if t.count > 0 {
-            let text = message("{n} tile coverage or numeric setting(s) removed or brought into range {when} ({places})", t, vec![]);
+            let text = message(
+                "{n} tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range {when} ({places})",
+                t,
+                vec![],
+            );
             let full = NoticeText::format("{name}: {message}", [("name", name.into()), ("message", text)]);
             notices.push((ReadPart::Maps, ReadNotice::loss(LossCode::ChangedRepaired, full)));
         }

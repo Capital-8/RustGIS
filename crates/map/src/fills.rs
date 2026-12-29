@@ -604,7 +604,7 @@ mod tests {
         let (kept, adjusted) = counted(|| fills_of(serde_json::json!([{"level": 300, "pattern": "x"}, {"level": 9}])));
         assert_eq!((kept.len(), adjusted), (1, Unread { levels: 0, settings: 1 }), "{kept:?}");
         // So is a colour ramp this version doesn't know, read as grey.
-        for (name, settings) in [("viridis", 0), ("a-later-one", 1)] {
+        for (name, settings) in [("afmhot", 0), ("a-later-one", 1)] {
             let (read, unread) = counted(|| serde_json::from_value::<crate::color::Colormap>(serde_json::json!(name)));
             assert_eq!((read.unwrap().name() == name, unread.settings), (settings == 0, settings));
         }
