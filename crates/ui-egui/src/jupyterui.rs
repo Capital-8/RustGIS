@@ -95,6 +95,9 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         return Ok(serde_json::Value::Null);
     }
     if let Some(j) = &mut app.jupyter {
+        if j.shared.stop.load(Ordering::SeqCst) {
+            return Err(crate::tl!("JupyterLab is still stopping. Try again in a moment.").to_string());
+        }
         // Running: the next frame opens the browser again. Starting: it opens when it is ready.
         j.opened = false;
         return Ok(serde_json::Value::Null);
@@ -509,7 +512,8 @@ mod tests {
         assert!(ask(port, "/", None).is_none() && !page.exists());
     }
 
-    /// The app closes at once while uv is still being downloaded, and no program starts after it.
+    /// The app closes at once while no program was started yet, as when uv is still being
+    /// downloaded (the thread here waits in its place), and none starts after it.
     #[test]
     fn closing_waits_for_no_download() {
         let shared = Arc::new(Shared {
@@ -521,7 +525,7 @@ mod tests {
         let theirs = shared.clone();
         let worker = std::thread::Builder::new().spawn(move || {
             let _ = wait.recv();
-            // As after a download: the program can't be found, so starting it would be an error.
+            // Starting this would be an error, as there is no such program.
             let launch = Launch {
                 program: Some(vec!["no-such-jupyter".into()]),
                 folder: std::env::temp_dir(),

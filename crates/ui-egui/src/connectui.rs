@@ -491,7 +491,7 @@ pub(crate) fn let_in_as(app: &mut RustGisApp, before: Option<bool>) {
     if app.connect.on != before {
         app.connect.on = before;
         if let Some(relay) = &app.relay {
-            relay.set_connected_access(access(app));
+            relay.set_connected_access(relay_access(app));
         }
     }
 }
