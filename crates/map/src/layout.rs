@@ -1218,6 +1218,11 @@ impl Layout {
                                 // (Counted and said on its own: not an adjusted element too.)
                                 b.label_position = LabelPosition::Inside;
                             }
+                            // A system's text past what a command takes means nothing cut: dropped, so
+                            // the grid is drawn in the map's.
+                            if g.crs.as_deref().is_some_and(|c| c.trim().chars().count() > MAX_GRID_CRS) {
+                                g.crs = None;
+                            }
                             // MGRS labels name a WGS 84 UTM zone's squares, on a measured grid: on a
                             // graticule, or with another system named (only a hand-edited file has
                             // either), they are left off, and counted on their own.
@@ -1255,6 +1260,7 @@ impl Layout {
                     class_details,
                     patches,
                     show_counts,
+                    title,
                     subtitle,
                     sizes,
                     patch_width,
@@ -1270,9 +1276,8 @@ impl Layout {
                         .clamp(*LEGEND_PATCH_WIDTH_RANGE.start(), *LEGEND_PATCH_WIDTH_RANGE.end());
                     *patch_height = finite_or(*patch_height, LEGEND_PATCH_HEIGHT_PT)
                         .clamp(*LEGEND_PATCH_HEIGHT_RANGE.start(), *LEGEND_PATCH_HEIGHT_RANGE.end());
-                    let end = subtitle.char_indices().nth(MAX_LEGEND_SUBTITLE_CHARS).map_or(subtitle.len(), |(i, _)| i);
-                    cut |= end < subtitle.len();
-                    subtitle.truncate(end);
+                    cut |= cut_to(title, MAX_TITLE_CHARS);
+                    cut |= cut_to(subtitle, MAX_LEGEND_SUBTITLE_CHARS);
                     *show_counts = show_counts.kept();
                     *sizes = sizes.kept();
                     *patch_shape = patch_shape.kept();
@@ -1366,7 +1371,8 @@ impl Layout {
                     cut |= end < text.len();
                     text.truncate(end);
                 }
-                ElementKind::Colorbar { text_size, decimals, .. } => {
+                ElementKind::Colorbar { title, text_size, decimals, .. } => {
+                    cut |= cut_to(title, MAX_TITLE_CHARS);
                     *text_size = layout_text_in_range(*text_size, COLORBAR_TEXT_PT);
                     // A file's invalid count is read as a marker: back to automatic.
                     *decimals = match *decimals {
@@ -1384,7 +1390,8 @@ impl Layout {
                 // range's scale (#5314) ends at any number, kept too for bars with a second field,
                 // which may be a range again; the names of its ends are cut at the most characters a
                 // command gives them.
-                ElementKind::Chart { max, bar_outline, field2, end_names, .. } => {
+                ElementKind::Chart { title, max, bar_outline, field2, end_names, .. } => {
+                    cut |= title.as_mut().is_some_and(|title| cut_to(title, MAX_TITLE_CHARS));
                     if !range && field2.is_none() {
                         *max = chart_max(*max);
                     }

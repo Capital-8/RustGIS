@@ -875,3 +875,42 @@ fn a_projects_oversized_picture_and_corner_radius_are_said() {
         );
     }
 }
+
+/// Titles past what the commands take are cut as a project is read, and a grid's system past it is
+/// left out, each said with its code; at the limit neither is touched or said (#2008).
+#[test]
+fn a_projects_overlong_titles_and_grid_system_are_said() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::layout::{MAX_GRID_CRS, MAX_TITLE_CHARS};
+    let mut s = super::world();
+    s.run("layout.new", &json!({"name": "Page"})).unwrap();
+    let page = s.project.layouts.last().unwrap();
+    let frame = page.elements.iter().find(|e| matches!(e.kind, rustgis_map::layout::ElementKind::MapFrame { .. })).unwrap().id;
+    s.run("layout.addElement", &json!({"kind": "grid", "frame": frame, "type": "measured", "crs": "EPSG:32632"})).unwrap();
+    for mut p in
+        [json!({"kind": "legend"}), json!({"kind": "colorbar"}), json!({"kind": "chart", "layer": "Countries", "field": "pop_est"})]
+    {
+        (p["frame"], p["title"]) = (json!(frame), json!("TITLE"));
+        s.run("layout.addElement", &p).unwrap();
+    }
+    let saved = serde_json::to_string(&s.project).unwrap();
+    assert_eq!((saved.matches("TITLE").count(), saved.matches("EPSG:32632").count()), (3, 1), "{saved}");
+    for over in [0, 1] {
+        let text = saved.replace("TITLE", &"é".repeat(MAX_TITLE_CHARS + over)).replace("EPSG:32632", &"E".repeat(MAX_GRID_CRS + over));
+        let read = Session::new(crate::Project::from_json(&text).unwrap());
+        // The three cut titles are counted here too, as any cut text is, with the grid's frame.
+        let out = read.notices.iter().find(|n| n.text.contains("with a value out of range"));
+        assert_eq!(
+            out.is_some_and(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("4 layout element(s)")),
+            over == 1,
+            "{:?}",
+            read.notices
+        );
+        let cut = read.notices.iter().find(|n| n.text.contains("cut to their limits"));
+        assert_eq!(cut.is_some_and(|n| n.loss().is_some() && n.text.contains("3 layout element(s)")), over == 1, "{:?}", read.notices);
+        let kept = serde_json::to_string(&read.project).unwrap();
+        assert_eq!(kept.matches(&"é".repeat(MAX_TITLE_CHARS)).count(), 3);
+        assert!(!kept.contains(&"é".repeat(MAX_TITLE_CHARS + 1)));
+        assert_eq!(kept.contains(&"E".repeat(MAX_GRID_CRS)), over == 0);
+    }
+}

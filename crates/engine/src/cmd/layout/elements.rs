@@ -806,7 +806,12 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         }
         "legend" => {
             let frame = frame_of(l, p)?;
-            let title = crate::cmd::within("title", "a legend's title", given_name(p, "title", "text")?.unwrap_or("Legend"), 200)?;
+            let title = crate::cmd::within(
+                "title",
+                "a legend's title",
+                given_name(p, "title", "text")?.unwrap_or("Legend"),
+                rustgis_map::layout::MAX_TITLE_CHARS,
+            )?;
             let all_classes = b(p, "allClasses").unwrap_or(false);
             let hide_other = b(p, "hideOther").unwrap_or(false);
             let show_no_data = b(p, "showNoData").unwrap_or(false);
@@ -896,7 +901,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let named = given_layer_in(frame_map(s, l, frame)?, p, COLORBAR_LAYER_NAMES)?;
             let layer = colorbar_layer(s, l, frame, named)?;
             let title = match given_name(p, "title", "text")? {
-                Some(t) => crate::cmd::within("title", "a colorbar's title", t, 200)?,
+                Some(t) => crate::cmd::within("title", "a colorbar's title", t, rustgis_map::layout::MAX_TITLE_CHARS)?,
                 None => layer.clone().unwrap_or_default(),
             };
             let orientation = orientation(p)?.unwrap_or_default();
