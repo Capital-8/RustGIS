@@ -108,6 +108,12 @@ fn a_tile_layers_unread_settings_are_said_wherever_it_ends_up() {
     let mut many = vec![tile.clone(); rustgis_map::tiles::MAX_TILE_LAYERS];
     many.push(damaged(tile.clone(), "Last"));
     assert_eq!(imported(many), 0);
+    // Those left out for their address take no place, and say nothing of their settings.
+    let mut unusable = damaged(tile.clone(), "Unusable");
+    unusable["url"] = json!("nowhere/{z}/{x}/{y}.png");
+    let mut after = vec![unusable; rustgis_map::tiles::MAX_TILE_LAYERS];
+    after.push(damaged(tile.clone(), "Kept"));
+    assert_eq!(imported(after), 1);
 
     let mut project = whole.clone();
     let mut area = map.clone();

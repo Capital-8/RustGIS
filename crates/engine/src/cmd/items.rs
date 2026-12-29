@@ -671,11 +671,20 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                 );
                 s.notify_loss(rustgis_data::loss::LossCode::ChangedTruncated, text);
             }
-            // Its tile layers' settings that didn't read, as a project's are said: of those kept, before
-            // the COGs among them become raster layers.
+            // Its tile layers' settings that didn't read, as a project's are said: of those kept (whose
+            // address can be fetched, as many as a map takes), before the COGs among them become
+            // raster layers. A file named from a folder not known here is kept without a look at it.
             let mut kept = 0usize;
             for t in &mut m.tiles {
                 let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
+                let unbound = t.local_file().is_some_and(rustgis_map::paths::is_project_relative);
+                let mut checked = t.clone();
+                if unbound {
+                    checked.error = Some(String::new());
+                }
+                if checked.repair_counted().is_err() {
+                    continue;
+                }
                 if !super::tiles::cog_tile_is_raster(t) {
                     kept += 1;
                     if kept > rustgis_map::tiles::MAX_TILE_LAYERS {
