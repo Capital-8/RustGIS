@@ -1132,6 +1132,13 @@ impl Layout {
                 e.x = finite_or(e.x, 0.0).clamp(-5000.0, 5000.0);
                 e.y = finite_or(e.y, 0.0).clamp(-5000.0, 5000.0);
             }
+            // (Titles are cut below, and said as cut: not adjusted elements too.)
+            match &mut before.kind {
+                ElementKind::Legend { title, .. } | ElementKind::Colorbar { title, .. } | ElementKind::Chart { title: Some(title), .. } => {
+                    cut_to(title, MAX_TITLE_CHARS);
+                }
+                _ => {}
+            }
             // Counted by `styles_unread` and said as a loss: not an adjusted element too.
             if let ElementKind::Legend { styles, .. } = &mut before.kind {
                 styles.damaged = false;

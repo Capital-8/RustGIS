@@ -893,8 +893,7 @@ fn a_projects_overlong_titles_and_grid_system_are_said() {
         let said = |code: LossCode, what: &str, n: &str| {
             read.notices.iter().any(|notice| notice.loss() == Some(code) && notice.text.contains(what) && notice.text.contains(n))
         };
-        // The three cut titles are counted as repaired too, as any cut text is, with the grid's frame.
-        assert_eq!(said(LossCode::ChangedRepaired, "grid's coordinate system too long", "4 layout element(s)"), over, "{:?}", read.notices);
+        assert_eq!(said(LossCode::ChangedRepaired, "grid's coordinate system too long", "1 layout element(s)"), over, "{:?}", read.notices);
         assert_eq!(said(LossCode::ChangedCut, "a name, title, text", "3 layout element(s)"), over, "{:?}", read.notices);
         let kept = serde_json::to_string(&read.project).unwrap();
         assert_eq!(kept.matches(if over { &title } else { &at_most }).count(), 3);
