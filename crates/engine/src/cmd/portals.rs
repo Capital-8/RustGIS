@@ -74,9 +74,8 @@ fn osm_download(s: &mut Session, p: &Value) -> CmdResult {
         counts.insert(kind.to_string(), json!(ds.features.len()));
         layers.push(super::layer::add_dataset(s, ds));
     }
-    for mut note in answer.notes {
-        note.text = format!("{name}: {}", note.text);
-        s.say(note);
+    for note in answer.notes {
+        s.say(note.prefixed(&name));
     }
     if layers.is_empty() {
         return Err(format!("{name}: nothing found in the area"));

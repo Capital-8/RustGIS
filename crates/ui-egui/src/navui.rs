@@ -329,12 +329,13 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                             st.error = None;
                             // Shown, unless the pane was closed meanwhile.
                             if let Some(r) = st.routes.first().filter(|_| open) {
-                                let (e, lost) = (r.extent(), r.lost.clone());
+                                let e = r.extent();
                                 fit(app, e);
-                                for mut note in lost {
-                                    note.text = format!("Directions: {}", note.text);
-                                    app.session.say(note);
-                                }
+                            }
+                            // The routes stay for the pane, open or not, to show any of them.
+                            let notes = lost_notes(&app.ui.nav.routes);
+                            for note in notes {
+                                app.session.say(note);
                             }
                         }
                         Err(e) => {
@@ -965,6 +966,19 @@ pub fn near(r: &Route, at: Pos2, to_screen: impl Fn(Coord) -> Option<Pos2>) -> b
     false
 }
 
+/// What an answer's routes were cut short by, each once.
+fn lost_notes(routes: &[Route]) -> Vec<rustgis_engine::data::loss::Note> {
+    let mut notes: Vec<rustgis_engine::data::loss::Note> = Vec::new();
+    for note in routes.iter().flat_map(|r| &r.lost) {
+        let text = crate::i18n::fmt("Directions: {message}", &[("message", &note.text)]);
+        let note = rustgis_engine::data::loss::Note { text, ..note.clone() };
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1006,6 +1020,11 @@ mod tests {
             stops_m: vec![200.0],
             lost: Vec::new(),
         };
+        // What any of an answer's routes lost is said, once; whole ones say nothing.
+        use rustgis_engine::data::loss::{LossCode, Note};
+        assert!(lost_notes(&[r.clone(), r.clone()]).is_empty());
+        let cut = Route { lost: vec![Note::loss(LossCode::DroppedOverLimit, "cut")], ..r.clone() };
+        assert_eq!(lost_notes(&[r.clone(), cut.clone(), cut]), [Note::loss(LossCode::DroppedOverLimit, "Directions: cut")]);
         assert_eq!(distance_at(&r, 0.0), 0.0);
         assert!((distance_at(&r, 5.0) - 50.0).abs() < 1e-9);
         assert!((distance_at(&r, 20.0) - 150.0).abs() < 1e-9);

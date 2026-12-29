@@ -12,8 +12,10 @@ pub const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
 /// The largest area asked for, in square degrees (about 50 × 50 km at mid latitudes): the public
 /// servers are shared, and a larger area is better read from an extract.
 pub const MAX_AREA: f64 = 0.25;
-/// How many elements an answer holds at most (`out geom N`).
+/// How many elements an answer holds at most.
 pub const MAX_ELEMENTS: usize = 50_000;
+/// How many are asked for (`out geom N`): one more, which tells a cut answer from a whole one.
+const ASKED: usize = MAX_ELEMENTS + 1;
 /// The server's time limit, in seconds (under the downloads' own).
 const TIMEOUT: u32 = 50;
 /// Tag filters a query takes at most.
@@ -104,7 +106,7 @@ impl Query {
                 None => format!("nwr[\"{}\"];", quote(k)),
             });
         }
-        format!("[out:json][timeout:{TIMEOUT}][bbox:{s},{w},{n},{e}];({});out geom {MAX_ELEMENTS};", statements.join(""))
+        format!("[out:json][timeout:{TIMEOUT}][bbox:{s},{w},{n},{e}];({});out geom {ASKED};", statements.join(""))
     }
 
     /// The request to `server` (the public one when none).
@@ -236,7 +238,7 @@ pub fn parse(bytes: &[u8]) -> Result<Answer, String> {
         }
     }
     let mut notes = Vec::new();
-    if elements.len() >= MAX_ELEMENTS {
+    if elements.len() > MAX_ELEMENTS {
         let text = format!("the answer stopped at {MAX_ELEMENTS} elements: zoom in for the rest");
         notes.push(Note::loss(LossCode::DroppedOverLimit, text));
     }
@@ -433,7 +435,7 @@ mod tests {
         let q = Query::new([7.44, 46.94, 7.45, 46.95], Some("Buildings"), Some("amenity=cafe, shop")).unwrap();
         assert_eq!(
             q.ql(),
-            "[out:json][timeout:50][bbox:46.94,7.44,46.95,7.45];(nwr[\"building\"];nwr[\"amenity\"=\"cafe\"];nwr[\"shop\"];);out geom 50000;"
+            "[out:json][timeout:50][bbox:46.94,7.44,46.95,7.45];(nwr[\"building\"];nwr[\"amenity\"=\"cafe\"];nwr[\"shop\"];);out geom 50001;"
         );
         assert!(q.url(None).unwrap().starts_with("https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D"));
         assert_eq!(q.title(), "OSM Buildings, amenity=cafe, shop");
@@ -483,6 +485,17 @@ mod tests {
         assert!(parse(br#"{"elements": [], "remark": "runtime error: Query timed out"}"#).unwrap_err().contains("timed out"));
         for junk in [&b"{}"[..], b"[", br#"{"elements": [{"type": "way", "geometry": 7}, {"type": "node", "lat": "x"}]}"#] {
             let _ = parse(junk);
+        }
+    }
+
+    /// Only an answer with more elements than are kept is cut short.
+    #[test]
+    fn an_answer_past_the_most_elements_says_so() {
+        for (n, lost) in [(MAX_ELEMENTS, 0), (MAX_ELEMENTS + 1, 1)] {
+            let nodes = vec![r#"{"type":"node","id":1,"lat":1,"lon":1,"tags":{"a":"b"}}"#; n].join(",");
+            let r = parse(format!(r#"{{"elements":[{nodes}]}}"#).as_bytes()).unwrap();
+            assert_eq!(r.points["features"].as_array().map(Vec::len), Some(MAX_ELEMENTS));
+            assert_eq!(r.notes.iter().filter(|n| n.loss == Some(LossCode::DroppedOverLimit)).count(), lost);
         }
     }
 

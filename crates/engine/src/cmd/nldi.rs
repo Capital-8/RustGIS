@@ -109,9 +109,8 @@ fn add(s: &mut Session, fc: &Value, name: &str, look: Look) -> Result<Option<u32
 
 /// Says what of the layer `name`'s answer was left out.
 fn say_lost(s: &mut Session, name: &str, lost: Vec<rustgis_data::loss::Note>) {
-    for mut note in lost {
-        note.text = format!("{name}: {}", note.text);
-        s.say(note);
+    for note in lost {
+        s.say(note.prefixed(name));
     }
 }
 
@@ -164,8 +163,8 @@ fn basin(s: &mut Session, p: &Value) -> CmdResult {
     };
     let (fc, lost) = nldi::collection(&bytes)?;
     let name = name(p, format!("NLDI basin {c}"));
-    let id = add(s, &fc, &name, Look::Basin)?.ok_or_else(|| format!("the NLDI has no basin for COMID {c}"))?;
     say_lost(s, &name, lost);
+    let id = add(s, &fc, &name, Look::Basin)?.ok_or_else(|| format!("the NLDI has no basin for COMID {c}"))?;
     Ok(json!({"comid": c, "layer": id}))
 }
 

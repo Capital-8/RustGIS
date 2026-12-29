@@ -240,12 +240,14 @@ fn route(r: &Value, most_steps: usize, most_points: usize) -> Option<Route> {
                 if !valid(p.x, p.y) {
                     continue;
                 }
+                if line.last() == Some(&p) {
+                    continue;
+                }
                 if line.len() >= most_points {
                     points_left += 1;
                     continue;
                 }
                 match line.last() {
-                    Some(last) if *last == p => {}
                     Some(last) => {
                         // On the ellipsoid, a few operations a step: a route can hold half a million.
                         let d = along.last().copied().unwrap_or(0.0) + wgs84_step_m(*last, p);
@@ -546,8 +548,6 @@ mod tests {
         assert!(explain("http status: 400").contains("no route"));
     }
 
-    /// Distances along a route are on the WGS 84 ellipsoid, as the Measure tool's are, and so is
-    /// the route's length when the server doesn't give one.
     /// A route past what one holds says what it leaves out; a whole one loses nothing (#2008).
     #[test]
     fn a_route_cut_short_says_so() {
@@ -558,10 +558,14 @@ mod tests {
         let cut = route(r, 1, MAX_LINE).unwrap();
         assert_eq!((cut.steps.len(), cut.lost.len(), cut.lost[0].loss), (1, 1, Some(LossCode::DroppedOverLimit)));
         assert!(cut.lost[0].text.contains(&format!("the last {} are left out", whole.steps.len() - 1)), "{:?}", cut.lost);
+        // Its steps repeat the points they meet at, which are no loss.
+        assert!(route(r, MAX_STEPS, whole.line.len()).unwrap().lost.is_empty());
         let cut = route(r, MAX_STEPS, 2).unwrap();
         assert_eq!((cut.line.len(), cut.lost.len()), (2, 1));
     }
 
+    /// Distances along a route are on the WGS 84 ellipsoid, as the Measure tool's are, and so is
+    /// the route's length when the server doesn't give one.
     #[test]
     fn a_route_without_a_distance_measures_its_line_on_the_ellipsoid() {
         let r = Router::new(None).unwrap();

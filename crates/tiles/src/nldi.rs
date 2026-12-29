@@ -146,7 +146,7 @@ fn shapes(features: &[Value], most: usize) -> (Vec<Value>, Vec<Note>) {
     if kept.len() < shaped {
         lost.push(Note::loss(
             LossCode::DroppedOverLimit,
-            format!("the answer has {shaped} features and the first {most} are kept: ask for a shorter distance for the rest"),
+            format!("the answer has {shaped} features and the first {most} are kept: the rest are left out"),
         ));
     }
     (kept, lost)
