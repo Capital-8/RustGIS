@@ -4126,10 +4126,10 @@ pub(crate) fn content_notices(repairs: rustgis_map::content::ContentRepairs, nam
 }
 
 /// Successful tile additions use the same counted, redacted notices as project reads.
-pub(crate) fn tile_notices(repairs: rustgis_map::tiles::TileRepairs, name: &str) -> Vec<NoticeText> {
+pub(crate) fn tile_notices(repairs: rustgis_map::tiles::TileRepairs, name: &str) -> Vec<ReadNotice> {
     let mut done = Repaired::default();
     done.tile(repairs, name);
-    done.notices(name, "while checking the tile layer").into_iter().map(|(_, n)| n.text).collect()
+    done.notices(name, "while checking the tile layer").into_iter().map(|(_, n)| n).collect()
 }
 
 /// What [`Project::repair`] removed, cut or renamed outside the layouts, for its notices.

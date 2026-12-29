@@ -677,6 +677,13 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             for notice in crate::project::theme_repair_notices(&s.project.name, &m.name, "while importing the map", theme_repairs) {
                 s.say_read(notice);
             }
+            // Its tile layers' settings that didn't read, as a project's are said.
+            for t in &mut m.tiles {
+                let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
+                for notice in crate::project::tile_notices(rustgis_map::tiles::TileRepairs { settings, ..Default::default() }, &t.name) {
+                    s.say_read(notice);
+                }
+            }
             for notice in crate::project::label_losses::map_notices(&text, &m, true, false) {
                 s.say_read(notice);
             }

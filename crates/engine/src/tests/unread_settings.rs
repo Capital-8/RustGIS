@@ -72,5 +72,11 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         assert_eq!(!losses.is_empty(), lost, "{key} {given}: {losses:?}");
         let what = "1 tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range";
         assert!(losses.iter().all(|(code, text)| *code == LossCode::ChangedRepaired && text.contains(what)), "{losses:?}");
+        // So does a map file.
+        let mut s = super::world();
+        let from = s.notices.len();
+        s.run("map.import", &json!({"text": project["maps"][0].to_string()})).unwrap();
+        let losses: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains(what)).filter_map(|n| n.loss()).collect();
+        assert_eq!(losses, if lost { vec![LossCode::ChangedRepaired] } else { Vec::new() }, "{key} {given} in a map file");
     }
 }
