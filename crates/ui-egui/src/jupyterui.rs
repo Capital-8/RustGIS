@@ -117,7 +117,9 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         return Ok(serde_json::Value::Null);
     }
     let program = installed().map(|p| vec![p.into_os_string()]);
-    let settings = rustgis_engine::plugins::store::dir().ok_or("there is no folder for JupyterLab's settings")?.join("jupyter");
+    let settings = rustgis_engine::plugins::store::dir()
+        .ok_or_else(|| crate::tl!("There is no folder for JupyterLab's settings").to_string())?
+        .join("jupyter");
     let folder = notebooks_folder()?;
     let key = rustgis_assistant::relay::http_token()?;
     let said = if program.is_some() {
@@ -350,6 +352,12 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
             end(&mut child);
             return Ok(());
         }
+        // What it started and left (a kernel, a wrapper's server) ends with it, while its id is
+        // still its own.
+        #[cfg(unix)]
+        if let Some(group) = group_of(&child).filter(|g| has_ended(*g)) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
         let polled = child.try_wait().inspect_err(|_| end(&mut child));
         if let Some(status) = polled.map_err(|e| e.to_string())? {
             // Its Shut Down menu ends it well, once it ran.
@@ -444,22 +452,33 @@ fn guarded(port: u16, token: &str) -> Option<Result<(), String>> {
     })
 }
 
+/// The process group `child` leads. It isn't waited for yet, so the id is still its own; 0 is
+/// refused, never this app's group.
+#[cfg(unix)]
+fn group_of(child: &Child) -> Option<rustix::process::Pid> {
+    i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
+}
+
+/// Whether the child `id` has ended, without waiting for it, which keeps the id its own.
+#[cfg(unix)]
+fn has_ended(id: rustix::process::Pid) -> bool {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    matches!(waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT), Ok(Some(_)))
+}
+
 /// Ends it: asked first on Unix, so that it shuts its kernels down, then with everything it started.
 /// A kernel has a process group of its own there, and ends by itself once its server is gone
 /// (ipykernel watches for its parent).
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
-        use rustix::process::{Pid, Signal, kill_process_group};
-        use rustix::process::{WaitId, WaitIdOptions, waitid};
-        // Not waited for yet, so the id is still its own; 0 is refused, never this app's group.
-        if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        use rustix::process::{Signal, kill_process_group};
+        if let Some(group) = group_of(child) {
             let _ = kill_process_group(group, Signal::TERM);
             let asked = Instant::now();
             while asked.elapsed() < STOPS_WITHIN {
-                // Looked at without waiting for it, which keeps the id its own: a wrapper may end
-                // before the server it started, which the signal below then ends.
-                if !matches!(waitid(WaitId::Pid(group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT), Ok(None)) {
+                // A wrapper may end before the server it started, which the signal below then ends.
+                if has_ended(group) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -620,6 +639,36 @@ mod tests {
             assert!(app.jupyter.is_none() && app.connect.on == before);
             let ask = crate::connectui::relay_access(&app) == rustgis_assistant::AssistantAccess::Ask;
             assert_eq!(ask, before == Some(false));
+        }
+        // Agents turned off while it ran stay off, whoever was in before.
+        let mut app = RustGisApp::with_sample();
+        app.services.load_pref = None;
+        app.connect.on = Some(false);
+        crate::connectui::let_in_as(&mut app, Some(true));
+        assert_eq!(app.connect.on, Some(false));
+    }
+
+    /// What a wrapper started ends with it, though it ended first.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_wrapper_leaves_behind_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let script = format!("sleep 60 & echo $! > '{}'; exit 3", pid.display());
+        let launch = Launch {
+            program: Some(["/bin/sh", "-c", script.as_str(), "--"].map(std::ffi::OsString::from).to_vec()),
+            folder: dir.path().into(),
+            settings: dir.path().join("settings"),
+            page: dir.path().join("page.html"),
+            env: Vec::new(),
+        };
+        let j = Jupyter::start(launch, None).unwrap();
+        until(&j, |s| matches!(s, State::Ended(_)));
+        let left = std::fs::read_to_string(&pid).unwrap().trim().parse().ok().and_then(rustix::process::Pid::from_raw).unwrap();
+        let began = Instant::now();
+        while rustix::process::test_kill_process(left).is_ok() {
+            assert!(began.elapsed() < Duration::from_secs(10), "it is still there");
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 

@@ -481,15 +481,16 @@ pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
     }
     start_http(app);
     app.relay.as_ref().and_then(|relay| relay.http_port()).ok_or_else(|| {
-        let why = app.connect.error.clone().unwrap_or_default();
+        let why = app.connect.error.clone().unwrap_or_else(|| tl!("its port didn't open").to_string());
         crate::i18n::fmt("JupyterLab's notebooks couldn't reach RustGIS: {error}", &[("error", &why)])
     })
 }
 
-/// Puts back who was let in before [`let_in_for_now`], unless the user let agents in for good since.
+/// Puts back who was let in before [`let_in_for_now`], unless the user let agents in for good, or
+/// turned them off, since.
 pub(crate) fn let_in_as(app: &mut RustGisApp, before: Option<bool>) {
     let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
-    if !kept && app.connect.on != before {
+    if !kept && app.connect.on == Some(true) && before != Some(true) {
         app.connect.on = before;
         if let Some(relay) = &app.relay {
             relay.set_connected_access(relay_access(app));
