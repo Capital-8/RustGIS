@@ -86,9 +86,9 @@ impl Reads {
         self.cancel_where(|a| matches!(a.command, "cache.fill" | "cache.auto") && a.relay.is_none());
     }
     /// Auto Cache turned on, under way or waiting, that was asked before it was last turned off,
-    /// here or by an agent, a plugin or a script (`offs`: how often it has been turned off now).
-    fn cancel_stale_auto_cache(&mut self, offs: u64) {
-        self.cancel_where(|a| a.command == "cache.auto" && a.auto_cache_offs != offs);
+    /// here or by an agent, a plugin or a script (`turned_off`: how often it has been by now).
+    fn cancel_stale_auto_cache(&mut self, turned_off: u64) {
+        self.cancel_where(|a| a.command == "cache.auto" && a.auto_cache_offs != turned_off);
     }
     pub(crate) fn cancel_annotation_grid(&mut self, request: u64) {
         self.cancel_where(|a| {
@@ -3853,6 +3853,14 @@ mod tests {
             landed(&mut app, 60);
             assert_eq!(app.session.auto_cache, again, "{last}");
         }
+        // Nor one under way, not waiting behind a fill.
+        app.session.run("cache.auto", &json!({"on": false})).unwrap();
+        app.run("cache.empty", Value::Null).unwrap();
+        app.run("cache.auto", json!({"on": true})).unwrap();
+        assert!(app.reads.job.is_some(), "on its thread");
+        app.session.run("cache.auto", &json!({"on": false})).unwrap();
+        landed(&mut app, 60);
+        assert!(!app.session.auto_cache, "the turn-on under way landed");
         app.run("map.activate", json!({"name": app.session.project.maps[0].name.clone()})).unwrap();
         // Turned off, by name or by the button's toggle, while another read runs: at once.
         for off in [json!({"on": false}), Value::Null] {
