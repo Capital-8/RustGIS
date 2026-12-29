@@ -54,6 +54,9 @@ enum State {
     Ended(Option<String>),
 }
 
+/// The variable that holds the app's token for a notebook's `rustgis.connect()`.
+const KEY_ENV: &str = "RUSTGIS_MCP_TOKEN";
+
 /// What a run needs.
 struct Launch {
     /// The program and its first arguments; `None` for the one uv fetches.
@@ -87,16 +90,10 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         j.opened = false;
         return Ok(serde_json::Value::Null);
     }
-    let port = crate::connectui::let_in_for_now(app)?;
-    let launch = Launch {
-        program: installed().map(|p| vec![p.display().to_string()]),
-        folder: notebooks_folder()?,
-        env: vec![
-            ("RUSTGIS_MCP_URL", format!("http://127.0.0.1:{port}/mcp")),
-            ("RUSTGIS_MCP_TOKEN", rustgis_assistant::relay::http_token()?),
-        ],
-    };
-    let said = if launch.program.is_some() {
+    let program = installed().map(|p| vec![p.display().to_string()]);
+    let folder = notebooks_folder()?;
+    let key = rustgis_assistant::relay::http_token()?;
+    let said = if program.is_some() {
         crate::tl!("Starting JupyterLab. It opens in your browser.").to_string()
     } else {
         crate::tl!(
@@ -104,7 +101,19 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
         )
         .to_string()
     };
-    app.jupyter = Some(Jupyter::start(launch, app.frame_ctx.clone())?);
+    // Programs are let in last, and not left so when it can't start.
+    let before = app.connect.on;
+    let started = crate::connectui::let_in_for_now(app).and_then(|port| {
+        let env = vec![("RUSTGIS_MCP_URL", format!("http://127.0.0.1:{port}/mcp")), (KEY_ENV, key)];
+        Jupyter::start(Launch { program, folder, env }, app.frame_ctx.clone())
+    });
+    match started {
+        Ok(j) => app.jupyter = Some(j),
+        Err(e) => {
+            crate::connectui::let_in_as(app, before);
+            return Err(e);
+        }
+    }
     app.session.notify(said, false);
     Ok(serde_json::Value::Null)
 }
@@ -179,9 +188,11 @@ impl Jupyter {
                         ctx.request_repaint();
                     }
                 };
+                let key = launch.env.iter().find(|(name, _)| *name == KEY_ENV).map(|(_, key)| key.clone());
                 let ended = serve(&theirs, launch, &token, &repaint);
-                // Its log and address hold the run's token, which is of no use now but isn't said.
-                let why = ended.err().map(|e| e.replace(&token, "…"));
+                // Its log holds the run's token, and may hold the app's: neither is said.
+                let secrets = [Some(token), key].into_iter().flatten().filter(|secret| !secret.is_empty());
+                let why = ended.err().map(|e| secrets.fold(e, |e, secret| e.replace(&secret, "…")));
                 *lock(&theirs.state) = State::Ended(why);
                 repaint();
             })
@@ -384,7 +395,7 @@ mod tests {
         }
         let var = |name: &str| std::env::var(name).unwrap();
         if var("RUSTGIS_MCP_URL") == "fail" {
-            eprintln!("no kernel here, token={}", var("JUPYTER_TOKEN"));
+            eprintln!("no kernel here, token={} key={}.", var("JUPYTER_TOKEN"), var(KEY_ENV));
             std::process::exit(3);
         }
         let listener = TcpListener::bind((var("JUPYTER_IP").as_str(), var("JUPYTER_PORT").parse::<u16>().unwrap())).unwrap();
@@ -400,7 +411,11 @@ mod tests {
         let exe = std::env::current_exe().unwrap().display().to_string();
         let program = ["jupyterui::tests::fake_jupyter", FAKE, "--exact", "--nocapture", "--"].map(String::from);
         let program = Some(std::iter::once(exe).chain(program).collect());
-        Jupyter::start(Launch { program, folder: std::env::temp_dir(), env: vec![("RUSTGIS_MCP_URL", url.into())] }, None).unwrap()
+        Jupyter::start(
+            Launch { program, folder: std::env::temp_dir(), env: vec![("RUSTGIS_MCP_URL", url.into()), (KEY_ENV, "the-apps-own".into())] },
+            None,
+        )
+        .unwrap()
     }
 
     fn until(j: &Jupyter, what: impl Fn(&State) -> bool) -> State {
@@ -457,12 +472,12 @@ mod tests {
         assert_eq!(*lock(&shared.state), State::Ended(None));
     }
 
-    /// One that ends by itself says why from its log, without the run's token.
+    /// One that ends by itself says why from its log, without the run's token or the app's.
     #[test]
     fn a_jupyterlab_that_fails_says_why() {
         let j = started("fail");
         let State::Ended(Some(why)) = until(&j, |s| matches!(s, State::Ended(_))) else { panic!("it failed") };
-        assert!(why.contains("no kernel here, token=…"), "{why}");
+        assert!(why.contains("no kernel here, token=… key=…."), "{why}");
     }
 
     /// The starter is a notebook, and one the user changed is left alone.

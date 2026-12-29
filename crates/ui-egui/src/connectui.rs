@@ -486,6 +486,16 @@ pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
     })
 }
 
+/// Puts back who was let in before [`let_in_for_now`].
+pub(crate) fn let_in_as(app: &mut RustGisApp, before: Option<bool>) {
+    if app.connect.on != before {
+        app.connect.on = before;
+        if let Some(relay) = &app.relay {
+            relay.set_connected_access(access(app));
+        }
+    }
+}
+
 /// Agents can't connect here: why, what usually helps, and the way to try again.
 fn not_started(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, error: &str) {
     ui.add_space(4.0);
