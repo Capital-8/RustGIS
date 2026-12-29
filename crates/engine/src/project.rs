@@ -2534,6 +2534,10 @@ impl Project {
                 done.group_parents.add(tidy.parents, &area.data.name);
                 done.group_anchors.add(tidy.anchors, &area.data.name);
                 done.themes(area.data.repair_themes(), &area.data.name);
+                for t in &mut area.data.tiles {
+                    let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
+                    done.tile_settings.add(settings, &t.name);
+                }
             }
         }
         self.unread_rasters.absorb(unread_rasters);

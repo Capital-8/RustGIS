@@ -80,3 +80,40 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         assert_eq!(losses, if lost { vec![LossCode::ChangedRepaired] } else { Vec::new() }, "{key} {given} in a map file");
     }
 }
+
+/// A tile layer that opens as a raster layer still says its settings, one past the most a map takes
+/// doesn't, and an offline area's tile layers say theirs as the project opens.
+#[test]
+fn a_tile_layers_unread_settings_are_said_wherever_it_ends_up() {
+    let whole = whole();
+    let map = &whole["maps"][0];
+    let tile = map["tiles"].as_array().unwrap().last().unwrap().clone();
+    let damaged = |mut tile: Value, name: &str| {
+        tile["name"] = json!(name);
+        tile["bounds"] = json!([1, 2]);
+        tile
+    };
+    let imported = |tiles: Vec<Value>| {
+        let mut map = map.clone();
+        map["tiles"] = json!(tiles);
+        let mut s = super::world();
+        let from = s.notices.len();
+        s.run("map.import", &json!({"text": map.to_string()})).unwrap();
+        s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).count()
+    };
+    let mut cog = damaged(tile.clone(), "Scene");
+    cog["url"] = json!("https://tiles.example/scene.tif");
+    cog["kind"] = json!("cog");
+    assert_eq!(imported(vec![cog]), 1);
+    let mut many = vec![tile.clone(); rustgis_map::tiles::MAX_TILE_LAYERS];
+    many.push(damaged(tile.clone(), "Last"));
+    assert_eq!(imported(many), 0);
+
+    let mut project = whole.clone();
+    let mut area = map.clone();
+    area["tiles"] = json!([damaged(tile, "Snapshot")]);
+    let extent = json!({"min_x": 0.0, "min_y": 0.0, "max_x": 1.0, "max_y": 1.0});
+    project["offline_areas"] = json!([{"name": "Field", "map": "World", "extent": extent, "created": 0.0, "data": area}]);
+    let losses = said(&project);
+    assert!(losses.iter().any(|(code, text)| *code == LossCode::ChangedRepaired && text.contains("Snapshot")), "{losses:?}");
+}

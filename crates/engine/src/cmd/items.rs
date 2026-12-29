@@ -671,18 +671,26 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                 );
                 s.notify_loss(rustgis_data::loss::LossCode::ChangedTruncated, text);
             }
+            // Its tile layers' settings that didn't read, as a project's are said: of those kept, before
+            // the COGs among them become raster layers.
+            let mut kept = 0usize;
+            for t in &mut m.tiles {
+                let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
+                if !super::tiles::cog_tile_is_raster(t) {
+                    kept += 1;
+                    if kept > rustgis_map::tiles::MAX_TILE_LAYERS {
+                        continue;
+                    }
+                }
+                for notice in crate::project::tile_notices(rustgis_map::tiles::TileRepairs { settings, ..Default::default() }, &t.name) {
+                    s.say_read(notice);
+                }
+            }
             // An older map file's plain COG tile layers open as raster layers read in place, as a
             // project's do (a project imported had them opened as it was read).
             theme_repairs.entries_removed += super::tiles::cog_tiles_to_rasters(&mut m, |text| s.notify(text, false));
             for notice in crate::project::theme_repair_notices(&s.project.name, &m.name, "while importing the map", theme_repairs) {
                 s.say_read(notice);
-            }
-            // Its tile layers' settings that didn't read, as a project's are said.
-            for t in &mut m.tiles {
-                let settings = usize::try_from(std::mem::take(&mut t.unread)).unwrap_or(usize::MAX);
-                for notice in crate::project::tile_notices(rustgis_map::tiles::TileRepairs { settings, ..Default::default() }, &t.name) {
-                    s.say_read(notice);
-                }
             }
             for notice in crate::project::label_losses::map_notices(&text, &m, true, false) {
                 s.say_read(notice);
