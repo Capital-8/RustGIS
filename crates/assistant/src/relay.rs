@@ -541,9 +541,8 @@ pub(crate) fn private_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// A fresh token for one relay run: 16 bytes from the operating system's random source, as 32
-/// hex characters.
-/// A token no one can guess, from the operating system's random source.
+/// A new token no one can guess: 16 bytes from the operating system's random source, as 32 hex
+/// characters. For one relay run, and for a JupyterLab the app starts.
 pub fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| format!("the MCP relay could not read the operating system's random source: {e}"))?;

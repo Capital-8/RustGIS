@@ -200,13 +200,11 @@ pub fn uv_folders() -> Result<[(&'static str, PathBuf); 2], String> {
 
 /// Runs uv with `args`, passing what it reports to `progress`; its last lines name a failure.
 fn run_uv(uv: &Path, args: &[&std::ffi::OsStr], progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let tools = plugins_dir()?.join("tools");
     let mut c = Command::new(uv);
     c.args(args)
         // uv's Pythons and cache in RustGIS's folder, and only Pythons uv installed: a plugin
         // gets the same Python on every computer, whatever else is installed.
-        .env("UV_PYTHON_INSTALL_DIR", tools.join("python"))
-        .env("UV_CACHE_DIR", tools.join("cache"))
+        .envs(uv_folders()?)
         .env("UV_PYTHON_PREFERENCE", "only-managed")
         .env("UV_NO_PROGRESS", "1")
         .stdin(Stdio::null())

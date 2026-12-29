@@ -7633,10 +7633,10 @@ impl RustGisApp {
                 (None, None) => return Err(tl!("There is no touch interface to go back to: it is on phones.").into()),
             },
             "ui.checkUpdate" => self.update.check(),
-            // The MCP relay for `rustgis-cli mcp --attach`: starts a loopback listener off until
-            // asked. Running the command again reports its address; the app owns its lifetime.
             #[cfg(not(target_arch = "wasm32"))]
             "ui.jupyterLab" => return jupyterui::run(self, p),
+            // The MCP relay for `rustgis-cli mcp --attach`: starts a loopback listener off until
+            // asked. Running the command again reports its address; the app owns its lifetime.
             #[cfg(not(target_arch = "wasm32"))]
             "ui.mcpRelay" => {
                 if p.get("stop").and_then(Value::as_bool).unwrap_or(false) {

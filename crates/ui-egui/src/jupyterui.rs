@@ -40,6 +40,8 @@ pub struct Jupyter {
 struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
+    /// Whether a program is started, or about to be: closing the app waits for its end only then.
+    runs: AtomicBool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,7 +168,8 @@ impl Jupyter {
     fn start(launch: Launch, ctx: Option<egui::Context>) -> Result<Jupyter, String> {
         let token = rustgis_assistant::relay::random_token()?;
         let doing = crate::tl!("Starting JupyterLab…").to_string();
-        let shared = Arc::new(Shared { state: Mutex::new(State::Starting(doing)), stop: AtomicBool::new(false) });
+        let shared =
+            Arc::new(Shared { state: Mutex::new(State::Starting(doing)), stop: AtomicBool::new(false), runs: AtomicBool::new(false) });
         let theirs = shared.clone();
         let worker = std::thread::Builder::new()
             .name("rustgis-jupyter".into())
@@ -192,8 +195,9 @@ impl Drop for Jupyter {
     /// the thread already done) is the only one to drop it. Not for a download of uv, which starts
     /// no program once stopped.
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        let Some(worker) = self.worker.take() else { return };
+        self.shared.stop.store(true, Ordering::SeqCst);
+        // Either this sees that a program is about to start, or its thread sees Stop before that.
+        let Some(worker) = self.worker.take().filter(|_| self.shared.runs.load(Ordering::SeqCst)) else { return };
         let asked = Instant::now();
         while !worker.is_finished() && asked.elapsed() < STOPS_WITHIN * 2 {
             std::thread::sleep(Duration::from_millis(20));
@@ -203,7 +207,7 @@ impl Drop for Jupyter {
 
 /// Runs JupyterLab until it ends or is stopped; an error is why it ended by itself.
 fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Result<(), String> {
-    let stopped = || shared.stop.load(Ordering::Acquire);
+    let stopped = || shared.stop.load(Ordering::SeqCst);
     let fetched = launch.program.is_none();
     let mut c = match &launch.program {
         Some(program) => {
@@ -218,9 +222,20 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
             fetched_jupyter()?
         }
     };
+    shared.runs.store(true, Ordering::SeqCst);
     if stopped() {
         return Ok(());
     }
+    // Reads the log to its end, so that a full pipe can't stall it. Without the thread there is no
+    // log, only less said if it fails.
+    let log = Arc::new(Mutex::new(VecDeque::new()));
+    let (pipe, piped) = std::sync::mpsc::sync_channel::<std::process::ChildStderr>(1);
+    let kept = log.clone();
+    let reader = std::thread::Builder::new().name("rustgis-jupyter-log".into()).spawn(move || {
+        if let Ok(err) = piped.recv() {
+            keep_last(err, &kept);
+        }
+    });
     // A port free now; JupyterLab says so and ends when another program took it meanwhile.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
     c.arg("--no-browser")
@@ -234,22 +249,15 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
         .env("JUPYTER_PORT_RETRIES", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(if reader.is_ok() { Stdio::piped() } else { Stdio::null() });
     // A process group of its own, so stopping it stops what it started (Unix).
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, crate::localagents::CREATE_NO_WINDOW);
     let mut child = c.spawn().map_err(|e| format!("{}: {e}", c.get_program().to_string_lossy()))?;
-    let log = Arc::new(Mutex::new(VecDeque::new()));
     if let Some(err) = child.stderr.take() {
-        let log = log.clone();
-        // Read to its end, so a full pipe can't stall it.
-        let reader = std::thread::Builder::new().name("rustgis-jupyter-log".into()).spawn(move || keep_last(err, &log));
-        if let Err(e) = reader {
-            end(&mut child);
-            return Err(e.to_string());
-        }
+        let _ = pipe.send(err);
     }
     let began = Instant::now();
     let limit = if fetched { FETCHED_WITHIN } else { STARTS_WITHIN };
@@ -331,8 +339,9 @@ fn answers(port: u16) -> bool {
     ask().is_ok_and(|reply| reply.contains("\"version\""))
 }
 
-/// Ends it: asked first on Unix, so it shuts its kernels down (each has a process group of its
-/// own), then with everything it started.
+/// Ends it: asked first on Unix, so that it shuts its kernels down, then with everything it started.
+/// A kernel has a process group of its own there, and ends by itself once its server is gone
+/// (ipykernel watches for its parent).
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -419,6 +428,33 @@ mod tests {
         assert!(answers(port));
         drop(j);
         assert!(!answers(port));
+    }
+
+    /// The app closes at once while uv is still being downloaded, and no program starts after it.
+    #[test]
+    fn closing_waits_for_no_download() {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::Starting(String::new())),
+            stop: AtomicBool::new(false),
+            runs: AtomicBool::new(false),
+        });
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let theirs = shared.clone();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let _ = wait.recv();
+            // As after a download: the program can't be found, so starting it would be an error.
+            let launch = Launch { program: Some(vec!["no-such-jupyter".into()]), folder: std::env::temp_dir(), env: Vec::new() };
+            let ended = serve(&theirs, launch, "", &|| {});
+            *lock(&theirs.state) = State::Ended(ended.err());
+        });
+        let began = Instant::now();
+        drop(Jupyter { shared: shared.clone(), worker: Some(worker.unwrap()), opened: false });
+        assert!(began.elapsed() < STOPS_WITHIN);
+        go.send(()).unwrap();
+        while matches!(*lock(&shared.state), State::Starting(_)) {
+            std::thread::sleep(Duration::from_millis(5)); // test-wait: another thread
+        }
+        assert_eq!(*lock(&shared.state), State::Ended(None));
     }
 
     /// One that ends by itself says why from its log, without the run's token.
