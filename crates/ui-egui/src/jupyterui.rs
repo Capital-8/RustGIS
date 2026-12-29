@@ -650,7 +650,7 @@ mod tests {
                 app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
             }
             let before = crate::connectui::who_is_in(&app);
-            assert_eq!(before, Before { on: Some(on), relay });
+            assert_eq!(before, Before { on: Some(on), relay, http: false });
             if !relay {
                 app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
             }
@@ -673,7 +673,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         app.services.load_pref = None;
         app.connect.on = Some(false);
-        crate::connectui::let_in_as(&mut app, Before { on: Some(true), relay: true });
+        crate::connectui::let_in_as(&mut app, Before { on: Some(true), relay: true, http: true });
         assert_eq!(app.connect.on, Some(false));
     }
 

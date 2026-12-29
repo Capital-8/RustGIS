@@ -194,7 +194,8 @@ RustGIS*, a notebook that draws on your map through `rustgis.connect()`, in your
   folder, or on Linux in `Documents/RustGIS`, where only you can read it. Clicking again opens
   another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
   save your notebooks first. If RustGIS is killed or crashes, JupyterLab may go on running: end
-  `jupyter-lab` yourself.
+  `jupyter-lab` yourself. On Windows, what JupyterLab started may also go on running if JupyterLab
+  ends by itself.
 
 ### What it can do
 

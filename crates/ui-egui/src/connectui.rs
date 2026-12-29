@@ -486,19 +486,20 @@ pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
     })
 }
 
-/// Whether agents were in, and whether the relay ran, before [`let_in_for_now`].
+/// Whether agents were in, and whether the relay and MCP over HTTP ran, before [`let_in_for_now`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Before {
     pub on: Option<bool>,
     pub relay: bool,
+    pub http: bool,
 }
 
 pub(crate) fn who_is_in(app: &RustGisApp) -> Before {
-    Before { on: app.connect.on, relay: app.relay.is_some() }
+    Before { on: app.connect.on, relay: app.relay.is_some(), http: app.relay.as_ref().is_some_and(|r| r.http_port().is_some()) }
 }
 
-/// Puts back who was let in before [`let_in_for_now`], and stops the relay it started, unless the
-/// user let agents in for good, or turned them off, since.
+/// Puts back who was let in before [`let_in_for_now`], and stops what it started of the relay and
+/// MCP over HTTP, unless the user let agents in for good, or turned them off, since.
 pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
     let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
     // (With agents on before, a relay is what they were let in for, started or not.)
@@ -508,6 +509,9 @@ pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
     app.connect.on = before.on;
     if let Some(relay) = &app.relay {
         relay.set_connected_access(relay_access(app));
+        if !before.http {
+            relay.stop_http();
+        }
     }
     if !before.relay {
         // An agent's window may have come to use it meanwhile.
