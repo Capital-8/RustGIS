@@ -208,7 +208,12 @@ pub fn parse_flowtrace(bytes: &[u8]) -> Result<Trace, String> {
         (member(&["flowline", "flowLine"]), member(&["raindropPath", "raindrop_path", "raindrop"]))
     };
     if line.is_empty() {
-        return Err(problem(&v));
+        // Its notices would go with the failed command, so the error says what was left out.
+        let mut why = problem(&v);
+        for note in &lost {
+            why = format!("{why}: {}", note.text);
+        }
+        return Err(why);
     }
     let comid = line.iter().find_map(comid_of);
     let fc = |f: Vec<Value>| json!({"type": "FeatureCollection", "features": f});
@@ -315,6 +320,8 @@ mod tests {
         assert!(collection(&answer(json!([shape, shape]))).unwrap().1.is_empty());
         assert_eq!(collection(&answer(json!([shape, bare]))).unwrap().1.len(), 1);
         assert_eq!(parse_flowtrace(&answer(json!([shape, bare]))).unwrap().lost.len(), 1);
+        let none = parse_flowtrace(&answer(json!([bare]))).unwrap_err();
+        assert!(none.contains("1 of 1"), "{none}");
     }
 
     #[test]

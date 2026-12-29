@@ -52596,6 +52596,21 @@ fn web_answers_say_what_they_leave_out() {
     let sites = |features: Value| json!({"comid": 1, "source": "wqp", "answer": json!({"type": "FeatureCollection", "features": features}).to_string()});
     assert_eq!(losses("nldi.navigate", sites(json!([shape, bare]))), [LossCode::DroppedFeature]);
     assert_eq!(losses("nldi.navigate", sites(json!([shape]))), []);
+    let line = json!({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}, "properties": {"comid": 1}});
+    let flow =
+        |features: Value| json!({"lon": 0, "lat": 0, "answer": json!({"type": "FeatureCollection", "features": features}).to_string()});
+    assert_eq!(losses("nldi.flowline", flow(json!([line, bare]))), [LossCode::DroppedFeature]);
+    assert_eq!(losses("nldi.flowline", flow(json!([line]))), []);
+    // A route whose second step's line doesn't read.
+    let step = |geometry: Value| json!({"geometry": geometry, "distance": 10, "duration": 2, "maneuver": {"type": "continue", "location": [13.378236, 52.51634]}});
+    let read = "g~idcBwjpoXl@InGo@";
+    let route = |second: Value| {
+        let answer =
+            json!({"code": "Ok", "routes": [{"distance": 20, "duration": 4, "legs": [{"steps": [step(json!(read)), step(second)]}]}]});
+        json!({"answer": answer.to_string(), "zoom": false})
+    };
+    assert_eq!(losses("map.route", route(json!(7))), [LossCode::DroppedGeometry]);
+    assert_eq!(losses("map.route", route(json!(read))), []);
     // A failed command takes its notices back, so its error says what was lost.
     let basin = |features: Value| {
         let answer = json!({"type": "FeatureCollection", "features": features}).to_string();
