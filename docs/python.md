@@ -188,8 +188,10 @@ RustGIS*, a notebook that draws on your map through `rustgis.connect()`, in your
 - It lets programs that have this app's token control RustGIS until you close RustGIS, as **Let your
   Agents Control RustGIS** does and under the same access level, and doesn't change what RustGIS
   remembers for next time.
-- JupyterLab listens on 127.0.0.1 only and needs a token made for the run. Clicking again opens
-  another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
+- JupyterLab listens on 127.0.0.1 only and needs a token made for the run. If your own Jupyter
+  settings turn the token off or set another, RustGIS stops it and says so. The browser opens it
+  through `Documents/RustGIS/Open JupyterLab.html`, a page only you can read, which is there while
+  it runs. Clicking again opens another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
   save your notebooks first. If RustGIS is killed or crashes, JupyterLab may go on running: end
   `jupyter-lab` yourself.
 

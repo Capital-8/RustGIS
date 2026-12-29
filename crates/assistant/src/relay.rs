@@ -545,7 +545,7 @@ pub(crate) fn private_dir() -> Result<PathBuf, String> {
 /// characters. For one relay run, and for a JupyterLab the app starts.
 pub fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|e| format!("the MCP relay could not read the operating system's random source: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| format!("could not read the operating system's random source: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

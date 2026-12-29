@@ -48,8 +48,9 @@ struct Shared {
 enum State {
     /// Starting, with what it is doing.
     Starting(String),
-    /// Answering, at the address that opens the starter notebook (it holds the run's token).
-    Running(String),
+    /// Answering: this page opens the starter notebook. Its address holds the run's token, which
+    /// other users of this computer could read in the arguments of a browser given it.
+    Running(PathBuf),
     /// Ended, with why unless it was stopped.
     Ended(Option<String>),
 }
@@ -63,6 +64,8 @@ struct Launch {
     program: Option<Vec<String>>,
     /// Where its notebooks are.
     folder: PathBuf,
+    /// The page it writes to open them, there while it runs.
+    page: PathBuf,
     /// For its kernels: the app's address and token.
     env: Vec<(&'static str, String)>,
 }
@@ -71,9 +74,15 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The page that opens a running JupyterLab.
+const PAGE_NAME: &str = "Open JupyterLab.html";
+
 /// `ui.jupyterLab`: starts JupyterLab, or opens the browser on the one running; with `"stop"`,
 /// stops it.
 pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return Err(crate::tl!("JupyterLab needs RustGIS on a computer").to_string());
+    }
     let stop = match p.get("stop") {
         None | Some(serde_json::Value::Null) => false,
         Some(v) => v.as_bool().ok_or("stop must be true or false")?,
@@ -105,7 +114,9 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
     let before = app.connect.on;
     let started = crate::connectui::let_in_for_now(app).and_then(|port| {
         let env = vec![("RUSTGIS_MCP_URL", format!("http://127.0.0.1:{port}/mcp")), (KEY_ENV, key)];
-        Jupyter::start(Launch { program, folder, env }, app.frame_ctx.clone())
+        // Beside the notebooks, where a browser kept to the user's documents can read it.
+        let page = folder.with_file_name(PAGE_NAME);
+        Jupyter::start(Launch { program, folder, page, env }, app.frame_ctx.clone())
     });
     match started {
         Ok(j) => app.jupyter = Some(j),
@@ -119,14 +130,16 @@ pub fn run(app: &mut RustGisApp, p: &serde_json::Value) -> Result<serde_json::Va
 }
 
 /// Each frame: opens the browser once JupyterLab answers, and says when it ended.
-pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
+pub fn poll(app: &mut RustGisApp) {
     let Some(j) = &mut app.jupyter else { return };
     let state = lock(&j.shared.state).clone();
     match state {
         State::Starting(_) => {}
-        State::Running(url) => {
-            if !std::mem::replace(&mut j.opened, true) {
-                ctx.open_url(egui::OpenUrl::new_tab(url));
+        State::Running(page) => {
+            if !std::mem::replace(&mut j.opened, true)
+                && let Err(e) = crate::open_with_system(&page)
+            {
+                app.session.notify(e, true);
             }
         }
         State::Ended(why) => {
@@ -152,6 +165,8 @@ pub fn status(app: &RustGisApp) -> Option<(String, bool)> {
 /// The JupyterLab installed here.
 fn installed() -> Option<PathBuf> {
     let named = std::env::var_os(JUPYTER_ENV).filter(|p| !p.is_empty()).map(PathBuf::from);
+    // It is run in the notebooks' folder, so one named from here is made whole first.
+    let named = named.map(|p| if p.components().count() > 1 { std::path::absolute(&p).unwrap_or(p) } else { p });
     named.or_else(|| rustgis_assistant::acp::find_program("jupyter-lab"))
 }
 
@@ -167,10 +182,26 @@ fn notebooks_folder() -> Result<PathBuf, String> {
 fn write_starter(folder: &Path) -> Result<(), String> {
     let path = folder.join(STARTER_NAME);
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut f) => f.write_all(STARTER.as_bytes()).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(mut f) => f.write_all(STARTER.as_bytes()).map_err(|e| {
+            // Not left in part, which the next start would take for the user's own.
+            let _ = std::fs::remove_file(&path);
+            format!("{}: {e}", path.display())
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// Writes the page that goes on to `url`, readable by this user only.
+fn write_page(page: &Path, url: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(page); // One left by a run that was killed.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let html =
+        format!("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url={url}\"><title>JupyterLab</title>");
+    options.open(page).and_then(|mut f| f.write_all(html.as_bytes())).map_err(|e| format!("{}: {e}", page.display()))
 }
 
 impl Jupyter {
@@ -189,7 +220,9 @@ impl Jupyter {
                     }
                 };
                 let key = launch.env.iter().find(|(name, _)| *name == KEY_ENV).map(|(_, key)| key.clone());
+                let page = launch.page.clone();
                 let ended = serve(&theirs, launch, &token, &repaint);
+                let _ = std::fs::remove_file(page);
                 // Its log holds the run's token, and may hold the app's: neither is said.
                 let secrets = [Some(token), key].into_iter().flatten().filter(|secret| !secret.is_empty());
                 let why = ended.err().map(|e| secrets.fold(e, |e, secret| e.replace(&secret, "…")));
@@ -251,13 +284,13 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
     c.arg("--no-browser")
         .arg(format!("--ServerApp.root_dir={}", launch.folder.display()))
+        // Arguments, as the user's own Jupyter settings go before the environment.
+        .args(["--ServerApp.ip=127.0.0.1".to_string(), format!("--ServerApp.port={port}"), "--ServerApp.port_retries=0".to_string()])
         .current_dir(&launch.folder)
         .envs(launch.env)
-        // The token isn't an argument, which other users of this computer could list.
+        // The token isn't an argument, which other users of this computer could list: `guarded`
+        // looks whether their settings left it as it is.
         .env("JUPYTER_TOKEN", token)
-        .env("JUPYTER_IP", "127.0.0.1")
-        .env("JUPYTER_PORT", port.to_string())
-        .env("JUPYTER_PORT_RETRIES", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(if reader.is_ok() { Stdio::piped() } else { Stdio::null() });
@@ -278,7 +311,8 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
             end(&mut child);
             return Ok(());
         }
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+        let polled = child.try_wait().inspect_err(|_| end(&mut child));
+        if let Some(status) = polled.map_err(|e| e.to_string())? {
             // Its Shut Down menu ends it well, once it ran.
             if running && status.success() {
                 return Ok(());
@@ -287,10 +321,15 @@ fn serve(shared: &Shared, launch: Launch, token: &str, repaint: &dyn Fn()) -> Re
             let lines: Vec<String> = log.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
             return Err(if lines.is_empty() { status.to_string() } else { lines.join("\n") });
         }
-        if !running && answers(port) {
+        if let Some(guarded) = if running { None } else { guarded(port, token) } {
             running = true;
             let file = STARTER_NAME.replace(' ', "%20");
-            *lock(&shared.state) = State::Running(format!("http://127.0.0.1:{port}/lab/tree/{file}?token={token}"));
+            let url = format!("http://127.0.0.1:{port}/lab/tree/{file}?token={token}");
+            if let Err(e) = guarded.and_then(|()| write_page(&launch.page, &url)) {
+                end(&mut child);
+                return Err(e);
+            }
+            *lock(&shared.state) = State::Running(launch.page.clone());
             repaint();
         } else if !running && began.elapsed() > limit {
             end(&mut child);
@@ -336,18 +375,34 @@ fn keep_last(from: impl Read, log: &Mutex<VecDeque<String>>) {
     }
 }
 
-/// Whether a Jupyter server answers on `port`: its `/api` gives its version without a token.
-fn answers(port: u16) -> bool {
-    let ask = || -> std::io::Result<String> {
-        let mut s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK)?;
-        s.set_read_timeout(Some(Duration::from_secs(1)))?;
-        s.set_write_timeout(Some(Duration::from_secs(1)))?;
-        s.write_all(format!("GET /api HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())?;
-        let mut head = Vec::new();
-        s.take(4096).read_to_end(&mut head)?;
-        Ok(String::from_utf8_lossy(&head).into_owned())
-    };
-    ask().is_ok_and(|reply| reply.contains("\"version\""))
+/// The status a server on `port` answers a request for `path` with.
+fn ask(port: u16, path: &str, token: Option<&str>) -> Option<u16> {
+    let mut s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
+    let with = token.map(|t| format!("Authorization: token {t}\r\n")).unwrap_or_default();
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{with}\r\n").as_bytes()).ok()?;
+    let mut head = Vec::new();
+    s.take(64).read_to_end(&mut head).ok()?;
+    String::from_utf8_lossy(&head).split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Whether the server on `port` lets in who has `token` and nobody else, once it answers: the
+/// user's own Jupyter settings can turn the token off, or set another.
+fn guarded(port: u16, token: &str) -> Option<Result<(), String>> {
+    const STATUS: &str = "/api/status";
+    let open = ask(port, STATUS, None)? == 200;
+    let ours = ask(port, STATUS, Some(token))? == 200;
+    Some(match (open, ours) {
+        (false, true) => Ok(()),
+        (true, _) => {
+            Err(crate::tl!("your Jupyter settings let anyone in without a token. Remove the empty token from them, then try again.")
+                .to_string())
+        }
+        (false, false) => {
+            Err(crate::tl!("your Jupyter settings set a token of their own. Remove it from them, then try again.").to_string())
+        }
+    })
 }
 
 /// Ends it: asked first on Unix, so that it shuts its kernels down, then with everything it started.
@@ -387,35 +442,41 @@ mod tests {
     /// The argument that makes this test binary the fake JupyterLab.
     const FAKE: &str = "rustgis-fake-jupyter";
 
-    /// The fake: answers `/api` on the port it is given, or ends at once with a reason.
+    /// The fake: answers on the port it is given to who has its token (or anyone, or nobody), or
+    /// ends at once with a reason.
     #[test]
     fn fake_jupyter() {
         if !std::env::args().any(|a| a == FAKE) {
             return;
         }
         let var = |name: &str| std::env::var(name).unwrap();
-        if var("RUSTGIS_MCP_URL") == "fail" {
+        let how = var("RUSTGIS_MCP_URL");
+        if how == "fail" {
             eprintln!("no kernel here, token={} key={}.", var("JUPYTER_TOKEN"), var(KEY_ENV));
             std::process::exit(3);
         }
-        let listener = TcpListener::bind((var("JUPYTER_IP").as_str(), var("JUPYTER_PORT").parse::<u16>().unwrap())).unwrap();
+        let given = |name: &str| std::env::args().find_map(|a| Some(a.strip_prefix(name)?.to_string())).unwrap();
+        let listener = TcpListener::bind((given("--ServerApp.ip=").as_str(), given("--ServerApp.port=").parse::<u16>().unwrap())).unwrap();
+        let key = format!("Authorization: token {}\r\n", var("JUPYTER_TOKEN"));
         for s in listener.incoming() {
             let mut s = s.unwrap();
-            let _ = s.read(&mut [0; 512]);
-            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"version\": \"2\"}");
+            let mut asked = [0; 512];
+            let n = s.read(&mut asked).unwrap_or(0);
+            let lets_in = how == "anyone" || (how != "nobody" && String::from_utf8_lossy(&asked[..n]).contains(&key));
+            let _ = s.write_all(if lets_in { b"HTTP/1.0 200 OK\r\n\r\n" } else { b"HTTP/1.0 403 Forbidden\r\n\r\n" });
         }
     }
 
-    fn started(url: &str) -> Jupyter {
-        // `--no-browser` and the folder come after these: `--` keeps the test runner from them.
+    fn started(how: &str) -> Jupyter {
+        static PAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        // `--no-browser` and the rest come after these: `--` keeps the test runner from them.
         let exe = std::env::current_exe().unwrap().display().to_string();
         let program = ["jupyterui::tests::fake_jupyter", FAKE, "--exact", "--nocapture", "--"].map(String::from);
         let program = Some(std::iter::once(exe).chain(program).collect());
-        Jupyter::start(
-            Launch { program, folder: std::env::temp_dir(), env: vec![("RUSTGIS_MCP_URL", url.into()), (KEY_ENV, "the-apps-own".into())] },
-            None,
-        )
-        .unwrap()
+        let folder = std::env::temp_dir();
+        let page = folder.join(format!("rustgis-jupyter-{}-{}.html", std::process::id(), PAGES.fetch_add(1, Ordering::Relaxed)));
+        let env = vec![("RUSTGIS_MCP_URL", how.into()), (KEY_ENV, "the-apps-own".into())];
+        Jupyter::start(Launch { program, folder, page, env }, None).unwrap()
     }
 
     fn until(j: &Jupyter, what: impl Fn(&State) -> bool) -> State {
@@ -435,14 +496,17 @@ mod tests {
     #[test]
     fn jupyterlab_is_opened_once_it_answers_and_stops_with_the_app() {
         let j = started("http://127.0.0.1:1/mcp");
-        let State::Running(url) = until(&j, |s| !matches!(s, State::Starting(_))) else { panic!("it runs") };
-        let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
-        let (port, path) = rest.split_once('/').unwrap();
-        assert!(path.starts_with("lab/tree/Welcome%20to%20RustGIS.ipynb?token="), "{path}");
+        let State::Running(page) = until(&j, |s| !matches!(s, State::Starting(_))) else { panic!("it runs") };
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&page).unwrap().permissions()) & 0o777, 0o600);
+        let html = std::fs::read_to_string(&page).unwrap();
+        let url = html.split_once("url=http://127.0.0.1:").unwrap().1.split('"').next().unwrap();
+        let (port, path) = url.split_once('/').unwrap();
+        let token = path.strip_prefix("lab/tree/Welcome%20to%20RustGIS.ipynb?token=").unwrap();
         let port = port.parse().unwrap();
-        assert!(answers(port));
+        assert_eq!((ask(port, "/", Some(token)), ask(port, "/", None)), (Some(200), Some(403)));
         drop(j);
-        assert!(!answers(port));
+        assert!(ask(port, "/", None).is_none() && !page.exists());
     }
 
     /// The app closes at once while uv is still being downloaded, and no program starts after it.
@@ -458,7 +522,12 @@ mod tests {
         let worker = std::thread::Builder::new().spawn(move || {
             let _ = wait.recv();
             // As after a download: the program can't be found, so starting it would be an error.
-            let launch = Launch { program: Some(vec!["no-such-jupyter".into()]), folder: std::env::temp_dir(), env: Vec::new() };
+            let launch = Launch {
+                program: Some(vec!["no-such-jupyter".into()]),
+                folder: std::env::temp_dir(),
+                page: std::env::temp_dir().join("none.html"),
+                env: Vec::new(),
+            };
             let ended = serve(&theirs, launch, "", &|| {});
             *lock(&theirs.state) = State::Ended(ended.err());
         });
@@ -478,6 +547,16 @@ mod tests {
         let j = started("fail");
         let State::Ended(Some(why)) = until(&j, |s| matches!(s, State::Ended(_))) else { panic!("it failed") };
         assert!(why.contains("no kernel here, token=… key=…."), "{why}");
+    }
+
+    /// One whose own settings let anyone in, or not the browser, is ended and says so.
+    #[test]
+    fn a_jupyterlab_without_the_runs_token_is_not_opened() {
+        for (how, said) in [("anyone", "without a token"), ("nobody", "token of their own")] {
+            let j = started(how);
+            let state = until(&j, |s| !matches!(s, State::Starting(_)));
+            assert!(matches!(&state, State::Ended(Some(why)) if why.contains(said)), "{state:?}");
+        }
     }
 
     /// The starter is a notebook, and one the user changed is left alone.
