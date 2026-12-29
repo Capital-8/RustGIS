@@ -698,6 +698,7 @@ fn saved_notebooks_and_presentations_list_what_they_require() {
         output: None,
         error: false,
         jupyter: None,
+        ran: None,
     });
     let map = s.map().name.clone();
     s.project.presentations[0].pages[0].title = "{count:Cities}".into();
