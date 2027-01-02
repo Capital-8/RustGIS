@@ -48,6 +48,8 @@ def gh_api(path, *options):
     """Calls GitHub's REST API once through the gh CLI and returns the JSON, or None if it sent none."""
     try:
         result = subprocess.run(["gh", "api", path, *options], capture_output=True, text=True, timeout=60)
+    except OSError as error:
+        raise Unreadable(f"{path}: couldn't run gh: {error}") from None
     except subprocess.TimeoutExpired:
         raise Unreadable(f"{path}: no answer in a minute") from None
     if result.returncode:
@@ -122,17 +124,41 @@ def check():
     return 0
 
 
+def head_of(pull):
+    """The state, head commit, head branch and head repository of a pull request."""
+    return pull["state"], pull["head"]["sha"], pull["head"]["ref"], (pull["head"]["repo"] or {}).get("id")
+
+
+def runs_of(answer, number, branch, repository):
+    """The (number, id, status) of each run that is the pull request's.
+
+    Another pull request can have the same head commit. GitHub names a run's pull requests only when
+    they aren't from a fork, so a fork's are told apart by head repository and branch.
+    """
+    found = []
+    for run in answer["workflow_runs"]:
+        named = [pull["number"] for pull in run["pull_requests"] or []]
+        source = (run["head_branch"], (run["head_repository"] or {}).get("id"))
+        if number in named or (not named and source == (branch, repository)):
+            found.append((run["run_number"], run["id"], run["status"]))
+    return found
+
+
 def recheck():
     """Re-runs the required job of the newest CI run on the pull request's head commit."""
     repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
     number = int(os.environ["PR_NUMBER"])
-    state, sha = read(f"{repo}/pulls/{number}", lambda pr: (pr["state"], pr["head"]["sha"]))
-    if state != "open":
-        print(f"#{number} is {state}: nothing to re-run.")
-        return 0
-    runs_path = f"{repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100"
     for _ in range(POLLS):
-        runs = read(runs_path, lambda answer: [(r["run_number"], r["id"], r["status"]) for r in answer["workflow_runs"]])
+        # Read each time: re-running the run of a commit that a push has replaced would cancel the
+        # new commit's run, which is in the same concurrency group.
+        state, sha, branch, repository = read(f"{repo}/pulls/{number}", head_of)
+        if state != "open":
+            print(f"#{number} is {state}: nothing to re-run.")
+            return 0
+        runs = read(
+            f"{repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100",
+            lambda answer: runs_of(answer, number, branch, repository),
+        )
         if not runs:
             print(f"CI hasn't run on {sha}: it reads the label when it does.")
             return 0

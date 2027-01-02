@@ -18,8 +18,8 @@ HOLD = "maintainer-approval"
 DOWN = MODULE.Unreadable("HTTP 502")
 
 
-def pull(*labels, state="open"):
-    return {"state": state, "head": {"sha": SHA}, "labels": [{"name": name} for name in labels]}
+def pull(*labels, state="open", sha=SHA):
+    return {"state": state, "head": {"sha": sha, "ref": "fix", "repo": {"id": 7}}, "labels": [{"name": name} for name in labels]}
 
 
 class Case(unittest.TestCase):
@@ -118,13 +118,15 @@ class Api(unittest.TestCase):
         for result in ({"returncode": 1, "stdout": '{"message": "Bad gateway"}'}, {"stdout": "<html>"}):
             with self.assertRaises(MODULE.Unreadable):
                 self.call(**result)
-        with unittest.mock.patch.object(MODULE.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 60)):
-            with self.assertRaises(MODULE.Unreadable):
-                MODULE.gh_api("x")
+        for error in (subprocess.TimeoutExpired("gh", 60), FileNotFoundError("gh")):
+            with unittest.mock.patch.object(MODULE.subprocess, "run", side_effect=error):
+                with self.assertRaises(MODULE.Unreadable):
+                    MODULE.gh_api("x")
 
 
-def runs(*found):
-    return {"workflow_runs": [{"run_number": n, "id": n * 100, "status": status} for n, status in found]}
+def runs(*found, named=(), branch="fix", repository=7):
+    source = {"pull_requests": [{"number": n} for n in named], "head_branch": branch, "head_repository": {"id": repository}}
+    return {"workflow_runs": [{"run_number": n, "id": n * 100, "status": status, **source} for n, status in found]}
 
 
 def jobs(status):
@@ -153,15 +155,31 @@ class Recheck(Case):
     def test_a_job_that_may_have_read_the_old_label_runs_again_after_its_run_ends(self):
         busy = [runs((1, "in_progress")), jobs("in_progress")]
         ending = [runs((1, "in_progress")), jobs("completed")]
-        code, paths, _, waits = self.recheck(pull(), *busy, *ending, runs((1, "completed")), jobs("completed"), None)
+        code, paths, _, waits = self.recheck(pull(), *busy, pull(), *ending, pull(), runs((1, "completed")), jobs("completed"), None)
         self.assertEqual((code, paths[-1], len(waits)), (0, self.RERUN, 2))
 
     def test_a_refused_rerun_is_tried_again_and_never_passes_for_done(self):
         finished = [runs((1, "completed")), jobs("completed")]
-        self.assertEqual(self.recheck(pull(), *finished, DOWN, *finished, None)[0], 0)
-        code, _, out, _ = self.recheck(pull(), *[*finished, DOWN] * MODULE.POLLS)
+        self.assertEqual(self.recheck(pull(), *finished, DOWN, pull(), *finished, None)[0], 0)
+        code, _, out, _ = self.recheck(*[pull(), *finished, DOWN] * MODULE.POLLS)
         self.assertEqual(code, 1)
         self.assertIn("::error::Couldn't re-run", out)
+
+    def test_a_push_while_waiting_leaves_the_old_commit_alone(self):
+        busy = [runs((1, "in_progress")), jobs("in_progress")]
+        code, paths, _, _ = self.recheck(pull(), *busy, pull(sha="b" * 40), runs((2, "in_progress")), jobs(None))
+        self.assertEqual(code, 0)
+        self.assertIn("head_sha=" + "b" * 40, paths[4])
+        self.assertNotIn(self.RERUN, paths)
+
+    def test_a_run_of_another_pull_request_with_the_same_commit_is_left_alone(self):
+        own = runs((1, "completed"))
+        for other in (runs((2, "completed"), named=[13]), runs((2, "completed"), branch="copy"), runs((2, "completed"), repository=8)):
+            both = {"workflow_runs": other["workflow_runs"] + own["workflow_runs"]}
+            _, paths, _, _ = self.recheck(pull(), both, jobs("completed"), None)
+            self.assertIn("/runs/100/jobs", paths[2])
+        named = runs((3, "completed"), named=[13, 12], branch="renamed")
+        self.assertIn("/runs/300/jobs", self.recheck(pull(), named, jobs("completed"), None)[1][2])
 
     def test_a_closed_pull_request_is_left_alone(self):
         self.assertEqual(self.recheck(pull(state="closed"))[0], 0)
