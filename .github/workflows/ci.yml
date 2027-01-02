@@ -85,6 +85,15 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      # A labelled pull request in the merge queue stops here, before its tests hold up the entries
+      # behind it. `Tests pass` has the check that decides, on pull requests too.
+      - name: No maintainer approval outstanding
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
+        run: python3 .github/scripts/maintainer-approval.py check
       - id: os
         name: Platforms
         env:
@@ -602,13 +611,25 @@ jobs:
   # above (a runner that only a label adds, a job added later). It fails if any of them failed or
   # was cancelled. A skipped job passes only when it was meant to skip: `preflight` outputs whether
   # each conditional job was meant to run, and `preflight`, `lint`, and `test` always run.
+  #
+  # It also fails while the pull request has the `maintainer-approval` label. That is a step here,
+  # not a job of its own, so the label is read last, just before the merge queue may merge, and
+  # re-running this one job (maintainer-approval.yml) is enough when the label changes.
   tests_pass:
     name: Tests pass
     needs: [preflight, lint, wasm, ios, android, licenses, schema, postgis, test, python_labelled]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - env:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Every job passed
+        env:
           NEEDS: ${{ toJSON(needs) }}
           RUNS_IOS: ${{ needs.preflight.outputs.ios }}
           RUNS_ANDROID: ${{ needs.preflight.outputs.android }}
@@ -642,3 +663,11 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: No maintainer approval outstanding
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
+        run: python3 .github/scripts/maintainer-approval.py check

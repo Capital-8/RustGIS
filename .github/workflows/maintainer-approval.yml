@@ -1,0 +1,42 @@
+name: Maintainer approval
+
+# The `maintainer-approval` label holds a pull request: CI's `Tests pass` fails while it is on
+# (.github/scripts/maintainer-approval.py). Adding or removing it re-runs that one job of the pull
+# request's last CI run, so the required check follows the label without a push or a new CI run.
+#
+# This only keeps the pull request's own check up to date. The merge queue reads the label itself.
+#
+# `pull_request_target` because re-running a job needs `actions: write`, which a fork's pull
+# request doesn't get. It checks out the base branch, never the pull request's code, and uses no
+# secret.
+
+on:
+  pull_request_target:
+    types: [labeled, unlabeled]
+
+permissions: {}
+
+# One at a time for a pull request. Each reads the label as it is now, so a waiting run that a
+# newer one replaces loses nothing.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.label.name == 'maintainer-approval' && 'hold' || github.run_id }}
+
+jobs:
+  recheck:
+    name: Check the label again
+    if: github.event.label.name == 'maintainer-approval'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 .github/scripts/maintainer-approval.py recheck

@@ -221,6 +221,26 @@ required checks pass. The labeller needs write access, and can't use it on their
 (unless the workflow runs as them). Pushing again removes the label. Whenever it comes off,
 auto-merge is turned off and the approval it gave is dismissed.
 
+The `maintainer-approval` label holds a pull request that makes a critical change: CI's `Tests pass`
+fails while it is on, so the pull request can't merge. Remove it once the people named under
+[who approves a change](#who-approves-a-coordinate-first-change) have approved; their replies are
+the approval, and the label only holds the merge until they are there. Adding or removing it runs
+that one check again without a push, and the merge queue reads it again at the start and the end of
+its run. Know its limits:
+
+- Anyone with triage access can remove a label, the pull request's author included if they have it.
+  The pull request's timeline shows who did.
+- The project lead can merge past a failing check.
+- To hold a pull request that is already in the merge queue, take it out of the queue as well: a
+  label added after the queue's last read is too late.
+- When GitHub's API doesn't answer for about two minutes the check fails, since it can't tell that
+  the label is off. Run the failed job again, or queue the pull request again.
+- The check goes by the label's name, set in `.github/scripts/maintainer-approval.py`: renaming the
+  label turns the check off.
+
+The older `needs-maintainer-approval` label holds nothing. It marks a proposal, usually an issue,
+that waits for an answer from the same people. On a pull request use `maintainer-approval`.
+
 A maintainer's `claude-autofix` label has Claude bring a pull request up to date: it merges the base
 branch and resolves any conflicts, then fixes the open review comments it agrees with, replies to
 each and resolves the ones it fixed or found already fixed, and pushes the commits to the branch (a

@@ -173,7 +173,9 @@ A pull request's CI runs the tests of the packages it changes and those that dep
 or `.config/`, and a file outside every package that nothing includes. Clippy checks those same packages, and the wasm build runs when `rustgis-web` is one of them. On a pull
 request or in the merge queue, the licence and schema checks run only when the files they watch
 change, or with `ci:full`. The `Tests pass` job fails when any other job
-does; it is the check to require before merging.
+does, or while the pull request has the
+[`maintainer-approval` label](maintaining.md#labels-and-approvals); it is the check to require
+before merging.
 
 Workflow actions are pinned to full commit SHAs with the previous version or branch in a comment.
 Dependabot's existing GitHub Actions updates keep these pins current. When changing an action,
